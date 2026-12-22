@@ -131,3 +131,198 @@ fn window_plays_video_and_reopens() {
     assert!(item.thumb.is_some(), "no thumbnail from the video");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// ------------------------------------------------------------ screenshots of every screen
+
+type Scene = (&'static str, fn(&mut App, &egui::Context));
+
+/// A real click: press and release arrive in separate frames.
+fn click(ctx: &egui::Context, pos: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("inject"), vec![button(false), button(true), egui::Event::PointerMoved(pos)]));
+}
+
+const SCENES: &[Scene] = &[
+    ("setup", |a, _| a.screen = Screen::Setup),
+    ("home", |a, _| a.enter_gallery()),
+    ("password", |a, _| a.private_prompt = Some(PrivatePrompt { pw1: "secret".into(), ..Default::default() })),
+    ("private", |a, _| {
+        a.private_prompt = None;
+        a.switch_space(true);
+    }),
+    ("album", |a, _| {
+        let id = a.albums.iter().find(|x| x.name == "Bali").map(|x| x.id.clone());
+        a.open_album(id);
+    }),
+    ("importing", |a, _| {
+        *a.shared.progress.lock().unwrap() = Some(importer::Progress {
+            total: 24,
+            done: 8,
+            phase: "Encrypting",
+            file_size: 900 << 20,
+            file_work: 700 << 20,
+            bytes_total: 9 << 30,
+            bytes_done: 3 << 30,
+            started: Instant::now().checked_sub(Duration::from_secs(40)),
+            current: "Holiday video 2024.mp4".into(),
+            ..Default::default()
+        });
+    }),
+    ("import-failed", |a, _| {
+        *a.shared.progress.lock().unwrap() = Some(importer::Progress {
+            total: 24,
+            done: 24,
+            imported: 21,
+            duplicates: 2,
+            bytes_total: 9 << 30,
+            errors: vec!["broken.zip: not a ZIP archive".into()],
+            finished: true,
+            ..Default::default()
+        });
+    }),
+    ("import-done", |a, _| {
+        let mut p = a.shared.progress.lock().unwrap();
+        p.as_mut().unwrap().errors.clear();
+    }),
+    ("add-menu", |_, ctx| click(ctx, pos2(873.0, 23.0))),
+    ("selection", |a, ctx| {
+        click(ctx, pos2(300.0, 23.0));
+        *a.shared.progress.lock().unwrap() = None;
+        a.selected = a.view.iter().take(3).map(|&i| a.items[i].id.clone()).collect();
+    }),
+    ("move-menu", |_, ctx| click(ctx, pos2(647.0, 695.0))),
+    ("photo", |a, _| {
+        a.selected.clear();
+        a.open_viewer(1);
+    }),
+    ("photo-menu", |_, ctx| click(ctx, pos2(883.0, 23.0))),
+    ("empty", |a, ctx| {
+        click(ctx, pos2(300.0, 23.0));
+        a.close_viewer(ctx);
+        let id = a.albums.iter().find(|x| x.name == "Empty").map(|x| x.id.clone());
+        a.open_album(id);
+    }),
+    ("delete-album", |a, _| a.dialog = Some(Dialog::DeleteAlbum { id: "x".into(), name: "Bali".into() })),
+    ("settings", |a, _| {
+        a.dialog = None;
+        a.open_settings();
+    }),
+    ("settings-password", |a, _| {
+        let f = a.settings.as_mut().unwrap();
+        f.edit_master = true;
+    }),
+    ("toast", |a, _| {
+        a.settings = None;
+        a.go_home();
+        a.toast("Moved 3 to Bali");
+    }),
+];
+
+struct Tour {
+    app: App,
+    scene: usize,
+    since: Instant,
+    asked: bool,
+    out: PathBuf,
+}
+
+impl eframe::App for Tour {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let id = egui::Id::new("inject");
+        let mut queue = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(id)).unwrap_or_default();
+        if let Some(e) = queue.pop() {
+            raw.events.push(e);
+            ctx.data_mut(|d| d.insert_temp(id, queue));
+            ctx.request_repaint();
+        }
+    }
+
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let shot = ctx.input(|i| {
+            i.raw.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(s) = shot {
+            let [w, h] = s.size;
+            let raw = s.pixels.iter().flat_map(|p| p.to_array()).collect();
+            image::RgbaImage::from_raw(w as u32, h as u32, raw).unwrap().save(self.out.join(format!("{:02}-{}.png", self.scene, SCENES[self.scene].0))).unwrap();
+            self.scene += 1;
+            self.asked = false;
+            self.since = Instant::now();
+            match SCENES.get(self.scene) {
+                Some((_, go)) => go(&mut self.app, ctx),
+                None => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+        self.app.update(ctx, frame);
+        ctx.request_repaint();
+        if !self.asked && self.scene < SCENES.len() && self.since.elapsed() > Duration::from_millis(800) {
+            self.asked = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+    }
+}
+
+/// Every screen with sample media, saved to DP_SHOTS: for looking at the design.
+///   DP_SHOTS=<folder> cargo test -- --ignored screens
+#[test]
+#[ignore = "opens a window"]
+fn screens() {
+    let Some(out) = std::env::var_os("DP_SHOTS").map(PathBuf::from) else { return };
+    let dir = std::env::temp_dir().join(format!("dpv-tour-{}", crate::crypto::random_id()));
+    let shared = Arc::new(Shared::for_test(&dir));
+    crate::library::setup(&shared, &dir.join("lib"), false).unwrap();
+    let vault = shared.vault();
+    let (master, index) = vault.create("private-pass").unwrap();
+    shared.set_session(Session { vault, master, index: Mutex::new(index), subs: Default::default() });
+    for private in [false, true] {
+        let src = dir.join(format!("src{private}"));
+        for (a, name) in ["Bali", "Family", "Mountains 2024", "Screenshots"].iter().enumerate() {
+            std::fs::create_dir_all(src.join(name)).unwrap();
+            for n in 0..(12 - 3 * a as u32) {
+                let k = n + 13 * a as u32 + 57 * private as u32;
+                // Soft sky-over-land gradients.
+                let img = image::RgbImage::from_fn(480, 320 + 40 * (n % 3), |x, y| {
+                    let f = |s: u32| 90.0 + 80.0 * ((k * s) as f32 * 0.7 + (y as f32 + x as f32 * 0.3) / 260.0).sin();
+                    let d = if y as f32 > 200.0 + 40.0 * ((x + 40 * k) as f32 / 70.0).sin() { 0.55 } else { 1.0 };
+                    image::Rgb([f(3), f(5), f(7)].map(|c| (c * d) as u8))
+                });
+                img.save(src.join(name).join(format!("IMG_{:04}.png", 1000 + k))).unwrap();
+            }
+        }
+        shared.desktop_private.store(private, Ordering::SeqCst);
+        importer::run(shared.clone(), vec![src], None);
+        let sess = shared.session().unwrap();
+        sess.create_album("Empty").unwrap();
+        let mut idx = sess.index.lock().unwrap();
+        for (a, tags) in [("Bali", vec!["beach", "2024"]), ("Family", vec!["home"]), ("Mountains 2024", vec!["hiking", "2024"])] {
+            let id = idx.album_by_name(a).unwrap().id.clone();
+            idx.album_mut(&id).unwrap().tags = tags.into_iter().map(str::to_string).collect();
+        }
+        for (n, it) in idx.items.iter_mut().filter(|i| i.name.ends_with("3.png")).enumerate() {
+            it.kind = Kind::Video;
+            it.name = format!("Holiday video {}.mp4", n + 1);
+            it.resume = Some(crate::index::Resume { pos: 600 * (n as u32 + 1), dur: 5400, at: n as u64 });
+        }
+    }
+    *shared.progress.lock().unwrap() = None;
+    shared.window_open.store(true, Ordering::SeqCst);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 720.0]).with_app_id("dpersonal-test"),
+        renderer: eframe::Renderer::Glow,
+        event_loop_builder: Some(Box::new(|b| {
+            EventLoopBuilderExtWayland::with_any_thread(b, true);
+            EventLoopBuilderExtX11::with_any_thread(b, true);
+        })),
+        ..Default::default()
+    };
+    let new = move |cc: &eframe::CreationContext<'_>| -> Result<Box<dyn eframe::App>, _> {
+        let mut app = App::new(cc, shared);
+        SCENES[0].1(&mut app, &cc.egui_ctx);
+        Ok(Box::new(Tour { app, scene: 0, since: Instant::now(), asked: false, out }))
+    };
+    eframe::run_native("DPersonal screens", options, Box::new(new)).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

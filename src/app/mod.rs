@@ -34,6 +34,7 @@ mod data;
 mod dialogs;
 mod game_list;
 mod import;
+mod motion;
 mod settings;
 mod shell;
 mod tag_filter;
@@ -44,6 +45,7 @@ mod widgets;
 mod window_test;
 
 use import::BUSY;
+use motion::*;
 use tag_filter::*;
 use theme::*;
 use widgets::*;
@@ -205,6 +207,9 @@ enum TileClick {
 type Task = Receiver<Result<(), String>>;
 
 struct SettingsForm {
+    /// Password fields are folded away until asked for.
+    edit_net: bool,
+    edit_master: bool,
     auto_lock: u32,
     delete_after: bool,
     port: u16,
@@ -293,7 +298,8 @@ pub struct App {
     new_album_name: String,
 
     // thumbnails
-    textures: HashMap<String, (TextureHandle, u64)>,
+    /// Texture, frame it was last drawn, when it was loaded (it fades in).
+    textures: HashMap<String, (TextureHandle, u64, Instant)>,
     pending: HashSet<String>,
     failed: HashSet<String>,
     frame_no: u64,
@@ -421,7 +427,7 @@ impl App {
                 Done::Thumb(tid, Some(img)) => {
                     self.pending.remove(&tid);
                     let tex = ctx.load_texture(format!("t{tid}"), img, egui::TextureOptions::LINEAR);
-                    self.textures.insert(tid, (tex, self.frame_no));
+                    self.textures.insert(tid, (tex, self.frame_no, Instant::now()));
                 }
                 Done::Thumb(tid, None) => {
                     self.pending.remove(&tid);
@@ -434,6 +440,7 @@ impl App {
                     }
                     match res {
                         Ok(img) => {
+                            v.loaded_at = Some(Instant::now());
                             v.content = Content::Image(ctx.load_texture(format!("f{id}"), img, egui::TextureOptions::LINEAR));
                         }
                         // HEIC, AVIF etc. → let mpv try.
@@ -444,7 +451,7 @@ impl App {
         }
         if self.textures.len() > 1200 {
             let cutoff = self.frame_no.saturating_sub(300);
-            self.textures.retain(|_, (_, f)| *f >= cutoff);
+            self.textures.retain(|_, (_, f, _)| *f >= cutoff);
         }
     }
 

@@ -10,21 +10,13 @@ impl App {
         let mut close = false;
         let mut submit = false;
         let title = match dialog {
-            Dialog::NewAlbum { .. } => "New album",
-            Dialog::Rename { .. } => "Rename album",
-            Dialog::DeleteAlbum { .. } => "Delete album",
-            Dialog::Publish { .. } => "Move to Library",
+            Dialog::NewAlbum { .. } => "New album".to_string(),
+            Dialog::Rename { .. } => "Rename album".to_string(),
+            Dialog::DeleteAlbum { name, .. } => format!("Delete \"{}\"?", truncate(name, 30)),
+            Dialog::Publish { .. } => "Move to Library".to_string(),
         };
-        modal_backdrop(ctx);
-        egui::Window::new(RichText::new(title).strong())
-            .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .title_bar(true)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .fixed_size([340.0, 0.0])
-            .frame(Frame::window(&ctx.style()).inner_margin(Margin::same(18)))
-            .show(ctx, |ui| {
+        modal(ctx, "dialog", 340.0, |ui| {
+                modal_title(ui, &title);
                 match dialog {
                     Dialog::NewAlbum { name, err } | Dialog::Rename { name, err, .. } => {
                         let r = ui.add(
@@ -38,8 +30,7 @@ impl App {
                             ui.label(RichText::new(err.as_str()).color(DANGER));
                         }
                     }
-                    Dialog::DeleteAlbum { name, .. } => {
-                        ui.label(format!("Delete \"{name}\"?"));
+                    Dialog::DeleteAlbum { .. } => {
                         ui.label(RichText::new("Its media moves to Unsorted.").color(MUTED));
                     }
                     Dialog::Publish { what, .. } => {

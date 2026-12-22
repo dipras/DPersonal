@@ -29,7 +29,7 @@ Install libmpv (above), then from `dpersonal-linux-x86_64.tar.gz` or your own `t
 
 It copies itself to `~/.local/bin` and adds an app menu entry (no root). `dpersonal --uninstall` removes both; the library and settings (`~/.config/DPersonal`) are kept. `dpersonal --stop` quits it when it runs in the background.
 
-Not on Linux: the Games tab (games already in a vault stay untouched), and drag & drop from the file manager on Wayland (use **Add files** / **Import folder**).
+Not on Linux: the Games tab (games already in a vault stay untouched), and drag & drop from the file manager on Wayland (use **+ Add**).
 
 ## Library and private vault
 
@@ -45,11 +45,11 @@ Not on Linux: the Games tab (games already in a vault stay untouched), and drag 
 3. Click the **DPersonal** title 5 times (within 3 s) → enter the **Master password**. The first time this sets it and creates the private vault.
 4. With private unlocked: tabs **Library | Private | Games**, editing in both, Settings. **Lock** (padlock) closes private; auto-lock does too.
 
-**Add files** (into the open album), **Import folder**, or drag & drop. A folder becomes an album; its subfolders become albums. A ZIP or RAR becomes one album named after the archive (multi-part RAR: pick `.part1.rar`). Encrypted archives are not supported.
+**+ Add → Files…** (into the open album), **+ Add → Folder…**, or drag & drop. A folder becomes an album; its subfolders become albums. A ZIP or RAR becomes one album named after the archive (multi-part RAR: pick `.part1.rar`). Encrypted archives are not supported.
 
-**Move between Library and Private** (private unlocked): **Move to Private…** / **Move to Library…** in the viewer and for selected media, or **⋯ → Move album to …** for a whole album with its tags and cover. Subtitles and the watching position go along. Each file is verified in its new place before the original is deleted. Moving to the Library asks first: friends can see it from then on. On an SSD, traces of a file that was in the Library can remain on the disk after it moves to Private.
+**Move between Library and Private** (private unlocked): **Move to Private…** / **Move to Library…** in the viewer (**⋯**) and for selected media, or **⋯ → Move album to …** for a whole album with its tags and cover. Subtitles and the watching position go along. Each file is verified in its new place before the original is deleted. Moving to the Library asks first: friends can see it from then on. On an SSD, traces of a file that was in the Library can remain on the disk after it moves to Private.
 
-**Export**: **Save as…** in the viewer (`Ctrl+S`), **Export…** for selected media, or **⋯ → Export album…**. It saves copies as normal files (from private too, so those copies are not encrypted), with their subtitle files, and checks them against the stored checksum. Existing files are never overwritten, except the one you pick in Save as.
+**Export**: **Save as…** in the viewer (**⋯** or `Ctrl+S`), **Export…** for selected media, or **⋯ → Export album…**. It saves copies as normal files (from private too, so those copies are not encrypted), with their subtitle files, and checks them against the stored checksum. Existing files are never overwritten, except the one you pick in Save as.
 
 ## Tags
 
@@ -71,7 +71,7 @@ Needs [VeraCrypt](https://veracrypt.io). **Games → Add game ▾** → from a f
 
 ## Phone / friends (LAN)
 
-1. Settings → **Network password** (for phones and friends), then Phone access → **Allow phone access on this network**. Windows Firewall asks once: allow **Private** networks only. On Linux, open the port (8443/tcp) if you use a firewall.
+1. Settings → **Network password** (for phones and friends), then turn on **Phone access**. Windows Firewall asks once: allow **Private** networks only. On Linux, open the port (8443/tcp) if you use a firewall.
 2. Scan the QR code, accept the certificate warning once, log in with the network password.
 3. Closing the window keeps the server running in the background. Opening DPersonal again shows the window; Settings → **Quit DPersonal** stops it.
 

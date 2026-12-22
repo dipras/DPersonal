@@ -5,32 +5,32 @@ use super::*;
 impl App {
     // ------------------------------------------------------------ albums home
 
-    /// Sort menu + direction; the choice is saved and applies to albums and media.
+    /// Sort menu; the choice is saved and applies to albums and media.
     pub(super) fn ui_sort(&mut self, ui: &mut egui::Ui) {
-        use crate::config::SortBy;
-        let label = |s: SortBy| match s {
-            SortBy::Added => "Recently added",
-            SortBy::Date => "Date",
-            SortBy::Name => "Name",
-        };
-        let (mut by, mut desc) = (self.sort_by, self.sort_desc);
-        egui::ComboBox::from_id_salt(("sort", ui.id())).width(130.0).selected_text(label(by)).show_ui(ui, |ui| {
-            for s in [SortBy::Added, SortBy::Date, SortBy::Name] {
-                if ui.selectable_value(&mut by, s, label(s)).clicked() {
-                    desc = s != SortBy::Name; // newest first, names A→Z
+        use crate::config::SortBy::{Added, Date, Name};
+        const ORDERS: [(crate::config::SortBy, bool, &str); 6] = [
+            (Added, true, "Recently added"),
+            (Added, false, "First added"),
+            (Date, true, "Newest"),
+            (Date, false, "Oldest"),
+            (Name, false, "Name A–Z"),
+            (Name, true, "Name Z–A"),
+        ];
+        let now = (self.sort_by, self.sort_desc);
+        let label = ORDERS.iter().find(|o| (o.0, o.1) == now).map_or("Sort", |o| o.2);
+        let mut picked = None;
+        ui.menu_button(RichText::new(label).color(MUTED), |ui| {
+            ui.set_min_width(150.0);
+            for (by, desc, text) in ORDERS {
+                if ui.selectable_label((by, desc) == now, text).clicked() {
+                    picked = Some((by, desc));
+                    ui.close_menu();
                 }
             }
-        });
-        let (arrow, tip) = match (by == SortBy::Name, desc) {
-            (true, false) => ("A→Z", "Z→A"),
-            (true, true) => ("Z→A", "A→Z"),
-            (false, true) => ("Newest", "Oldest first"),
-            (false, false) => ("Oldest", "Newest first"),
-        };
-        if ui.button(arrow).on_hover_text(format!("Switch to {tip}")).clicked() {
-            desc = !desc;
-        }
-        if (by, desc) != (self.sort_by, self.sort_desc) {
+        })
+        .response
+        .on_hover_text("Sort");
+        if let Some((by, desc)) = picked.filter(|p| *p != now) {
             self.sort_by = by;
             self.sort_desc = desc;
             {
@@ -45,20 +45,9 @@ impl App {
 
     pub(super) fn ui_albums(&mut self, ctx: &egui::Context) {
         let mut lock = false;
-        let mut new_album = false;
-        egui::TopBottomPanel::top("albums_bar").frame(bar_frame()).show(ctx, |ui| {
+        egui::TopBottomPanel::top("albums_bar").frame(bar_frame()).show_separator_line(false).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 self.ui_tabs(ui);
-                ui.label(RichText::new(self.card_view.len().to_string()).color(MUTED));
-                ui.add_space(12.0);
-                if search_box(ui, &mut self.album_query, "Search", 220.0).changed() {
-                    self.refilter();
-                }
-                ui.add_space(6.0);
-                self.ui_sort(ui);
-                if self.shared.private().is_some() && ui.button("+ New album").clicked() {
-                    new_album = true;
-                }
                 lock = self.toolbar_right(ui);
             });
             if !self.facets.is_empty() {
@@ -68,9 +57,6 @@ impl App {
         });
         if lock {
             return self.lock_now(ctx, "");
-        }
-        if new_album {
-            self.dialog = Some(Dialog::NewAlbum { name: String::new(), err: String::new() });
         }
 
         // Media section (tag filter active) supports selection like an album page.
@@ -83,6 +69,7 @@ impl App {
         let mut resume: Option<String> = None;
         let mut click: Option<TileClick> = None;
         egui::CentralPanel::default().frame(body_frame()).show(ctx, |ui| {
+            ui.set_opacity(self.page_fade(ctx));
             if self.cards.is_empty() && !self.filter_active() {
                 return self.empty_state(ui, "No albums yet", "Add files, import a folder or a ZIP/RAR, or drop them here.");
             }
@@ -91,7 +78,7 @@ impl App {
             if self.filter_active() {
                 // Albums + Unsorted media matching the tags.
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    section_label(ui, &format!("Albums  {}", self.card_view.len()));
+                    section_label(ui, &format!("Albums ({})", self.card_view.len()));
                     if self.card_view.is_empty() {
                         ui.label(RichText::new("No matching albums.").color(MUTED));
                     } else {
@@ -109,7 +96,7 @@ impl App {
                     }
                     ui.add_space(16.0);
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                    section_label(ui, &format!("Media  {}", self.view.len()));
+                    section_label(ui, &format!("Media ({})", self.view.len()));
                     if self.view.is_empty() {
                         ui.label(RichText::new("No matching media.").color(MUTED));
                     } else {
@@ -180,17 +167,16 @@ impl App {
                 if let Some(t) = thumb {
                     self.draw_thumb(&painter, cover, 8.0, &t);
                 }
-                painter.circle_filled(cover.center(), 18.0, Color32::from_black_alpha(140));
-                painter.text(cover.center() + vec2(2.0, 0.0), Align2::CENTER_CENTER, icon::PLAY, FontId::proportional(15.0), Color32::WHITE);
+                let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+                painter.rect_filled(cover, 8.0, Color32::from_black_alpha((70.0 * hover) as u8));
+                painter.text(cover.center() + vec2(2.0, 0.0), Align2::CENTER_CENTER, icon::PLAY, FontId::proportional(20.0), Color32::WHITE.gamma_multiply(hover));
                 // How far, inside the rounded corners.
-                let bar = Rect::from_min_max(cover.left_bottom() + vec2(8.0, -9.0), cover.right_bottom() - vec2(8.0, 5.0));
+                let bar = Rect::from_min_max(cover.left_bottom() + vec2(8.0, -8.0), cover.right_bottom() - vec2(8.0, 6.0));
                 painter.rect_filled(bar, 2.0, Color32::from_black_alpha(170));
                 let done = r.pos as f32 / r.dur.max(1) as f32;
                 painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * done.min(1.0), bar.height())), 2.0, ACCENT);
-                if resp.hovered() {
-                    painter.rect_stroke(cover, 8.0, Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Outside);
-                }
-                painter.text(cover.left_bottom() + vec2(0.0, 6.0), Align2::LEFT_TOP, truncate(&name, 24), FontId::proportional(12.5), TEXT);
+                let g = one_line(&painter, &name, 13.0, TEXT, W);
+                painter.galley(cover.left_bottom() + vec2(0.0, 6.0), g, TEXT);
                 if resp.clicked() {
                     open = Some(id.clone());
                 }
@@ -230,9 +216,6 @@ impl App {
 
     /// Bottom bar while items are selected. `taggable`: the items are Unsorted (own tags).
     pub(super) fn ui_selection_bar(&mut self, ctx: &egui::Context, current: Option<&str>, taggable: bool) -> Option<SelAction> {
-        if self.selected.is_empty() {
-            return None;
-        }
         let armed = self.delete_sel_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
         let sel_tags: Vec<String> = if taggable {
             self.items
@@ -246,19 +229,19 @@ impl App {
             Vec::new()
         };
         let mut out = None;
-        egui::TopBottomPanel::bottom("selection").frame(bar_frame().fill(ACCENT_SOFT)).show(ctx, |ui| {
+        let shown = !self.selected.is_empty();
+        egui::TopBottomPanel::bottom("selection").frame(bar_frame().fill(SURFACE)).show_separator_line(false).show_animated(ctx, shown, |ui| {
             ui.horizontal(|ui| {
                 if icon_button(ui, icon::CLOSE, "Clear selection (Esc)").clicked() {
                     self.selected.clear();
                 }
-                ui.label(RichText::new(format!("{} selected", self.selected.len())).strong().color(Color32::WHITE));
-                ui.add_space(8.0);
+                ui.label(format!("{} selected", self.selected.len()));
                 if ui.button("Select all").clicked() {
                     self.selected = self.view.iter().map(|&i| self.items[i].id.clone()).collect();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let del = if armed { "Confirm delete" } else { "Delete" };
-                    if ui.add(danger(del)).clicked() {
+                    let del = if armed { danger("Confirm delete") } else { egui::Button::new(RichText::new("Delete").color(DANGER)) };
+                    if ui.add(del).clicked() {
                         if armed {
                             out = Some(SelAction::Delete);
                         } else {
@@ -383,35 +366,16 @@ impl App {
             let glyph = if unsorted { icon::IMAGE } else { icon::ALBUM };
             painter.text(cover.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(36.0), SURFACE3);
         }
-        if resp.hovered() {
-            painter.rect_filled(cover, 10.0, Color32::from_white_alpha(10));
-            painter.rect_stroke(cover, 10.0, Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Outside);
-        }
+        let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.14);
+        painter.rect_filled(cover, 10.0, Color32::from_white_alpha((22.0 * hover) as u8));
 
-        let mut y = cover.bottom() + 8.0;
         let name_color = if unsorted { MUTED } else { TEXT };
-        let galley = painter.layout(name, FontId::proportional(15.0), name_color, w);
-        let name_g = if galley.rows.len() > 1 {
-            painter.layout_no_wrap(truncate(&self.cards[ci].name, (w / 8.0) as usize), FontId::proportional(15.0), name_color)
-        } else {
-            galley
-        };
-        painter.galley(pos2(rect.left(), y), name_g, name_color);
-        y += 21.0;
-        painter.text(pos2(rect.left(), y), Align2::LEFT_TOP, count_label(photos, videos), FontId::proportional(12.5), MUTED);
-        y += 19.0;
-        let mut x = rect.left();
-        for t in &tags {
-            let g = painter.layout_no_wrap(format!("#{t}"), FontId::proportional(11.5), ACCENT);
-            let size = g.size() + vec2(12.0, 4.0);
-            if x + size.x > rect.right() {
-                break;
-            }
-            let r = Rect::from_min_size(pos2(x, y), size);
-            painter.rect_filled(r, size.y / 2.0, ACCENT_SOFT);
-            painter.galley(r.min + vec2(6.0, 2.0), g, ACCENT);
-            x += size.x + 5.0;
+        painter.galley(pos2(rect.left(), cover.bottom() + 7.0), one_line(&painter, &name, 14.5, name_color, w), name_color);
+        let mut meta = count_label(photos, videos);
+        if !tags.is_empty() {
+            meta += &format!("  ·  {}", tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join("  "));
         }
+        painter.galley(pos2(rect.left(), cover.bottom() + 27.0), one_line(&painter, &meta, 12.5, MUTED, w), MUTED);
         resp.clicked()
     }
 }

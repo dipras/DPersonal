@@ -36,7 +36,7 @@ impl App {
                     .on_hover_text(o.display().to_string());
             }
             ui.add_space(6.0);
-            if ui.add_enabled(!busy, primary_wide("Create library")).clicked() {
+            if wide_button(ui, Some(Ico::Plus), "Create library", busy).clicked() {
                 create = true;
             }
             ui.vertical_centered(|ui| {
@@ -44,7 +44,7 @@ impl App {
                     open_existing = true;
                 }
             });
-            status_line(ui, busy, &self.msg, self.msg_ok);
+            status_line(ui, false, &self.msg, self.msg_ok);
         });
 
         let root = PathBuf::from(self.path.trim());
@@ -109,33 +109,31 @@ impl App {
         }
         let busy = p.task.is_some();
         let (mut submit, mut close) = (false, false);
-        modal(ctx, "private_prompt", 320.0, |ui| {
-            ui.label(RichText::new("Master password").size(16.0).strong());
-            ui.add_space(4.0);
-            let r = password_field(ui, &mut p.pw1);
+        modal(ctx, "private_prompt", 300.0, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("Master password").size(16.0).strong());
+            });
+            ui.add_space(8.0);
+            let r = ui.add_enabled_ui(!busy, |ui| password_hint(ui, &mut p.pw1, "Password")).inner;
             if !busy && p.pw1.is_empty() && !p.create {
                 r.request_focus();
             }
             let mut enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if p.create {
-                ui.label(RichText::new("Confirm").color(MUTED).small());
-                let r2 = password_field(ui, &mut p.pw2);
+                let r2 = ui.add_enabled_ui(!busy, |ui| password_hint(ui, &mut p.pw2, "Confirm")).inner;
                 enter = r2.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             }
             submit = enter;
             if !p.msg.is_empty() {
-                ui.label(RichText::new(&p.msg).color(DANGER).small());
+                ui.vertical_centered(|ui| ui.label(RichText::new(&p.msg).color(DANGER).small()));
             }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
+            ui.add_space(4.0);
+            if wide_button(ui, Some(Ico::Lock), if p.create { "Set password" } else { "Log in" }, busy).clicked() {
+                submit = true;
+            }
+            ui.vertical_centered(|ui| {
+                if ui.add(egui::Button::new(RichText::new("Cancel").color(MUTED)).frame(false)).clicked() {
                     close = true;
-                }
-                if ui.add_enabled(!busy, primary("OK")).clicked() {
-                    submit = true;
-                }
-                if busy {
-                    ui.spinner();
                 }
             });
         });

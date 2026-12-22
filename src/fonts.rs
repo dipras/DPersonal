@@ -17,15 +17,12 @@ pub mod icon {
     pub const CHECK: &str = "✓";
     pub const ALBUM: &str = "🗀";
     pub const IMAGE: &str = "🖼";
-    pub const LOCK: &str = "🔒";
     pub const SETTINGS: &str = "⚙";
-    pub const DELETE: &str = "🗑";
     pub const MORE: &str = "⋯";
-    pub const SEARCH: &str = "🔍";
 
     #[cfg(test)]
     pub const ALL: &[&str] =
-        &[BACK, CLOSE, PREV, NEXT, PLAY, PAUSE, VOLUME, MUTED, FULLSCREEN, CHECK, ALBUM, IMAGE, LOCK, SETTINGS, DELETE, MORE, SEARCH];
+        &[BACK, CLOSE, PREV, NEXT, PLAY, PAUSE, VOLUME, MUTED, FULLSCREEN, CHECK, ALBUM, IMAGE, SETTINGS, MORE];
 }
 
 #[cfg(windows)]

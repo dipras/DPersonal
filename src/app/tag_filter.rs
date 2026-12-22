@@ -91,21 +91,22 @@ impl TagFilter {
         if self.game { tag.to_string() } else { format!("#{tag}") }
     }
 
-    /// (picked fill, soft fill, soft text, corner radius)
-    fn colors(&self) -> (Color32, Color32, Color32, f32) {
-        if self.game { (GAME, GAME_SOFT, GAME_TEXT, 5.0) } else { (ACCENT, ACCENT_SOFT, Color32::from_rgb(170, 195, 255), 14.0) }
+    /// Fill of picked tags. The others stay neutral.
+    fn color(&self) -> Color32 {
+        if self.game { GAME } else { ACCENT }
     }
 
     /// The bar. `text`: the page's search text; tags matching it are offered, and picking one replaces it.
     /// Returns true when the filter changed.
     pub fn ui(&mut self, ui: &mut egui::Ui, facets: &[Facet], text: &mut String) -> bool {
         let mut changed = false;
-        let (on, soft, soft_text, radius) = self.colors();
+        let on = self.color();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let n = self.inc.len() + self.exc.len();
             let title = if n == 0 { "Tags  ▾".to_string() } else { format!("Tags  {n}  ▾") };
             let id = ui.make_persistent_id(("tags", self.game));
+            ui.add_space(-12.0); // the text lines up with the page
             let button = ui.button(title);
             if button.clicked() {
                 self.query.clear();
@@ -117,7 +118,7 @@ impl TagFilter {
             });
 
             let button = |text: String, fill, color| {
-                egui::Button::new(RichText::new(text).size(13.0).color(color)).fill(fill).corner_radius(radius).min_size(vec2(0.0, 26.0))
+                egui::Button::new(RichText::new(text).size(13.0).color(color)).fill(fill).corner_radius(13.0).min_size(vec2(0.0, 26.0))
             };
             let picked: Vec<(String, bool)> = self.inc.iter().map(|t| (t.clone(), false)).chain(self.exc.iter().map(|t| (t.clone(), true))).collect();
             for (t, exclude) in picked {
@@ -154,11 +155,11 @@ impl TagFilter {
             let mut pick = None;
             for f in offer.into_iter().take(12) {
                 let name = truncate(&self.label(&f.tag), 24);
-                let w = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(13.0), soft_text).size().x + 2.0 * ui.spacing().button_padding.x;
+                let w = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(13.0), MUTED).size().x + 2.0 * ui.spacing().button_padding.x;
                 if w + 6.0 > ui.available_rect_before_wrap().width() {
                     break;
                 }
-                let r = ui.add(button(name, soft, soft_text)).on_hover_text(format!("{} with this tag   ·   Right-click: exclude", f.now));
+                let r = ui.add(egui::Button::new(RichText::new(name).size(13.0).color(MUTED)).corner_radius(13.0).min_size(vec2(0.0, 26.0))).on_hover_text(format!("{} with this tag   ·   Right-click: exclude", f.now));
                 if r.clicked() || r.secondary_clicked() {
                     pick = Some((f.tag.clone(), r.secondary_clicked()));
                 }
@@ -178,7 +179,7 @@ impl TagFilter {
     fn ui_list(&mut self, ui: &mut egui::Ui, facets: &[Facet], just_opened: bool) -> bool {
         let mut changed = false;
         ui.set_width(320.0);
-        let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("{}  Search {} tags", icon::SEARCH, facets.len())).margin(Margin::symmetric(10, 6)));
+        let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("Search {} tags", facets.len())).margin(Margin::symmetric(10, 6)));
         if just_opened {
             r.request_focus();
         }
@@ -233,7 +234,7 @@ impl TagFilter {
         }
         let mark = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(17.0, 17.0));
         if inc || exc {
-            p.rect_filled(mark, 4.0, if inc { self.colors().0 } else { Color32::from_rgb(196, 64, 78) });
+            p.rect_filled(mark, 4.0, if inc { self.color() } else { Color32::from_rgb(196, 64, 78) });
             p.text(mark.center(), Align2::CENTER_CENTER, if inc { icon::CHECK } else { "–" }, FontId::proportional(13.0), Color32::WHITE);
         } else {
             p.rect_stroke(mark, 4.0, Stroke::new(1.5_f32, MUTED), egui::StrokeKind::Inside);

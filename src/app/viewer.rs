@@ -303,37 +303,43 @@ impl App {
         let item_tags = v.item.tags.clone();
 
         if !self.fullscreen {
-            egui::TopBottomPanel::top("viewer_top").frame(bar_frame()).show(ctx, |ui| {
+            egui::TopBottomPanel::top("viewer_top").frame(bar_frame().fill(Color32::BLACK)).show_separator_line(false).show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if icon_button(ui, icon::BACK, "Back (Esc)").clicked() {
+                    if back_button(ui, "Back (Esc)").clicked() {
                         action = Some(Action::Close);
                     }
                     ui.add_space(4.0);
-                    ui.label(RichText::new(truncate(&name, 60)).strong());
+                    ui.label(truncate(&name, 60));
                     ui.label(RichText::new(&meta).color(MUTED).small());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let del = if armed { RichText::new("Confirm delete").color(DANGER) } else { RichText::new(icon::DELETE) };
-                        if ui.add(egui::Button::new(del).min_size(vec2(34.0, 30.0))).on_hover_text("Delete (Del)").clicked() {
+                        let del = if armed { ui.add(danger("Confirm delete")) } else { ico_button(ui, Ico::Trash, "Delete (Del)") };
+                        if del.clicked() {
                             action = Some(Action::Delete);
                         }
                         if icon_button(ui, icon::FULLSCREEN, "Fullscreen (F)").clicked() {
                             action = Some(Action::ToggleFullscreen);
                         }
-                        if item_album.is_some() && ui.button("Set as cover").clicked() {
-                            action = Some(Action::SetCover);
-                        }
-                        if ui.button("Save as…").on_hover_text("Save a copy as a normal file (Ctrl+S)").clicked() {
-                            action = Some(Action::SaveAs);
-                        }
-                        if self.shared.private().is_some() {
-                            let label = format!("Move to {}…", self.other_name());
+                        ui.menu_button(RichText::new(icon::MORE).size(16.0), |ui| {
+                            ui.set_min_width(180.0);
+                            if ui.button("Save as…").on_hover_text("Save a copy as a normal file (Ctrl+S)").clicked() {
+                                action = Some(Action::SaveAs);
+                                ui.close_menu();
+                            }
+                            if self.shared.private().is_none() {
+                                return;
+                            }
+                            if item_album.is_some() && ui.button("Set as cover").clicked() {
+                                action = Some(Action::SetCover);
+                                ui.close_menu();
+                            }
+                            if let Some(t) = move_menu(ui, "Move to", &self.albums, item_album.as_deref(), item_album.is_some(), &mut self.new_album_name) {
+                                action = Some(Action::Move(t));
+                            }
+                            let label = format!("Move to {}", self.other_name());
                             if let Some(t) = move_menu(ui, &label, &self.other_albums, None, true, &mut self.new_album_name) {
                                 action = Some(Action::Transfer(t));
                             }
-                        }
-                        if let Some(t) = move_menu(ui, "Move to…", &self.albums, item_album.as_deref(), item_album.is_some(), &mut self.new_album_name) {
-                            action = Some(Action::Move(t));
-                        }
+                        });
                     });
                 });
                 // Unsorted media has its own tags.
@@ -341,7 +347,7 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         for t in &item_tags {
-                            if chip(ui, &format!("#{t}  {}", icon::CLOSE), false).on_hover_text("Remove tag").clicked() {
+                            if chip(ui, &format!("#{t}  {}", icon::CLOSE)).on_hover_text("Remove tag").clicked() {
                                 action = Some(Action::Untag(t.clone()));
                             }
                         }
@@ -354,7 +360,7 @@ impl App {
         }
 
         if is_video {
-            egui::TopBottomPanel::bottom("video_controls").frame(bar_frame()).show(ctx, |ui| {
+            egui::TopBottomPanel::bottom("video_controls").frame(bar_frame().fill(Color32::BLACK)).show_separator_line(false).show(ctx, |ui| {
                 if let Some(a) = self.ui_video_controls(ui) {
                     action = Some(a);
                 }
@@ -376,7 +382,7 @@ impl App {
                     let scale = (rect.width() / natural.x).min(rect.height() / natural.y).min(1.0);
                     let r = Rect::from_center_size(rect.center(), natural * scale);
                     let resp = ui.allocate_rect(rect, Sense::click());
-                    ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(v.loaded_at.map_or(1.0, |t| fade_since(ctx, t, 0.18))));
                     // Left click = previous, right click = next.
                     if resp.clicked() {
                         action = Some(Action::Step(-1));
@@ -533,7 +539,7 @@ impl App {
                 action = Some(Action::Step(-1));
             }
             let play = if st.paused { icon::PLAY } else { icon::PAUSE };
-            let btn = egui::Button::new(RichText::new(play).size(16.0).color(Color32::WHITE)).fill(ACCENT).corner_radius(18.0).min_size(vec2(38.0, 34.0));
+            let btn = egui::Button::new(RichText::new(play).size(18.0).color(Color32::WHITE)).min_size(vec2(38.0, 34.0));
             if ui.add(btn).on_hover_text("Play / pause (Space)").clicked() {
                 p.toggle_pause();
             }

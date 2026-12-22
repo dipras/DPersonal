@@ -49,14 +49,6 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Current file, 0..1.
-    pub fn file_fraction(&self) -> f32 {
-        if self.file_size == 0 {
-            return if self.phase.is_empty() { 0.0 } else { 1.0 };
-        }
-        (self.file_work as f64 / (2 * self.file_size) as f64).min(1.0) as f32
-    }
-
     /// Plaintext bytes processed overall (each file counts once).
     pub fn processed(&self) -> u64 {
         self.bytes_done + self.file_work / 2

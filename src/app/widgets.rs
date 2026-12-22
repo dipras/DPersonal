@@ -10,7 +10,7 @@ pub(super) fn card_metrics(avail: f32) -> (usize, f32, f32, f32) {
     let cols = ((avail + CARD_GAP) / (220.0 + CARD_GAP)).floor().max(1.0) as usize;
     let w = ((avail - CARD_GAP * (cols as f32 - 1.0)) / cols as f32).floor();
     let cover_h = (w * 0.75).floor();
-    (cols, w, cover_h, cover_h + 66.0)
+    (cols, w, cover_h, cover_h + 46.0)
 }
 
 /// Media grid: (columns, tile size).
@@ -31,7 +31,7 @@ pub(super) fn tag_input(ui: &mut egui::Ui, all_tags: &[String], existing: &[Stri
     if let Some(prefix) = normalize_tag(input) {
         let picks: Vec<String> = search_tags(all_tags.iter().filter(|t| !existing.contains(t)), &prefix).into_iter().take(5).cloned().collect();
         for s in picks {
-            if chip(ui, &format!("#{s}"), false).clicked() {
+            if chip(ui, &format!("#{s}")).clicked() {
                 out = Some(s);
                 input.clear();
             }
@@ -107,26 +107,20 @@ pub(super) fn move_menu(ui: &mut egui::Ui, label: &str, albums: &[Album], curren
     out
 }
 
+/// Centered form on the bare background.
 pub(super) fn auth_card(ctx: &egui::Context, heading: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::CentralPanel::default().frame(Frame::default().fill(BG)).show(ctx, |_ui| {});
-    egui::Area::new(egui::Id::new("auth")).anchor(Align2::CENTER_CENTER, [0.0, -20.0]).show(ctx, |ui| {
-        Frame::default()
-            .fill(SURFACE)
-            .stroke(Stroke::new(1.0_f32, BORDER))
-            .corner_radius(14.0)
-            .inner_margin(Margin::same(28))
-            .shadow(ui.visuals().window_shadow)
-            .show(ui, |ui| {
-                ui.set_width(380.0);
-                ui.spacing_mut().item_spacing.y = 6.0;
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::LOCK).size(22.0).color(ACCENT));
-                    ui.label(RichText::new("DPersonal").size(22.0).strong());
-                });
-                ui.label(RichText::new(heading).color(MUTED));
-                ui.add_space(10.0);
-                add(ui);
-            });
+    let t = appear(ctx, "auth", 0.35);
+    egui::Area::new(egui::Id::new("auth")).anchor(Align2::CENTER_CENTER, [0.0, -20.0 + 12.0 * (1.0 - t)]).show(ctx, |ui| {
+        ui.set_opacity(t);
+        ui.set_width(340.0);
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("DPersonal").size(24.0).strong());
+            ui.label(RichText::new(heading).color(MUTED));
+        });
+        ui.add_space(18.0);
+        add(ui);
     });
 }
 
@@ -136,12 +130,8 @@ pub(super) fn field_label(ui: &mut egui::Ui, text: &str) {
 }
 
 pub(super) fn section_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text.to_uppercase()).small().strong().color(MUTED));
+    ui.label(RichText::new(text).size(13.0).color(MUTED));
     ui.add_space(2.0);
-}
-
-pub(super) fn password_field(ui: &mut egui::Ui, value: &mut String) -> egui::Response {
-    ui.add(egui::TextEdit::singleline(value).password(true).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)))
 }
 
 pub(super) fn password_hint(ui: &mut egui::Ui, value: &mut String, hint: &str) -> egui::Response {
@@ -149,7 +139,10 @@ pub(super) fn password_hint(ui: &mut egui::Ui, value: &mut String, hint: &str) -
 }
 
 pub(super) fn search_box(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32) -> egui::Response {
-    ui.add(egui::TextEdit::singleline(value).hint_text(format!("{}  {hint}", icon::SEARCH)).desired_width(width).margin(Margin::symmetric(10, 6)))
+    let r = ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(width).margin(Margin { left: 30, right: 10, top: 6, bottom: 6 }));
+    let color = if r.has_focus() { TEXT } else { MUTED };
+    paint_icon(ui.painter(), Ico::Search, pos2(r.rect.left() - 15.0, r.rect.center().y), 14.0, color);
+    r
 }
 
 pub(super) fn primary(text: &str) -> egui::Button<'static> {
@@ -160,10 +153,6 @@ pub(super) fn danger(text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.to_string()).color(Color32::WHITE).strong()).fill(Color32::from_rgb(196, 64, 78))
 }
 
-pub(super) fn primary_wide(text: &str) -> egui::Button<'static> {
-    primary(text).min_size(vec2(380.0, 38.0))
-}
-
 pub(super) fn link(text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.to_string()).color(ACCENT)).frame(false)
 }
@@ -172,49 +161,64 @@ pub(super) fn icon_button(ui: &mut egui::Ui, glyph: &str, tip: &str) -> egui::Re
     ui.add(egui::Button::new(RichText::new(glyph).size(16.0)).min_size(vec2(34.0, 30.0))).on_hover_text(tip)
 }
 
-pub(super) fn chip(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
-    let (fill, color) = if on { (ACCENT, Color32::WHITE) } else { (ACCENT_SOFT, Color32::from_rgb(170, 195, 255)) };
-    ui.add(egui::Button::new(RichText::new(text).size(13.0).color(color)).fill(fill).corner_radius(14.0).min_size(vec2(0.0, 26.0)))
+pub(super) fn chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(text).size(13.0).color(TEXT)).fill(SURFACE2).corner_radius(13.0).min_size(vec2(0.0, 26.0)))
 }
 
-/// Segmented control; returns the newly picked value.
+/// Segmented control; the highlight slides to the picked value. Returns the newly picked value.
 pub(super) fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, current: T, options: &[(T, String)]) -> Option<T> {
     let mut picked = None;
-    Frame::default().fill(SURFACE2).corner_radius(8.0).inner_margin(Margin::same(3)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (value, label) in options {
-                let on = *value == current;
-                let (fill, color) = if on { (SURFACE3, Color32::WHITE) } else { (Color32::TRANSPARENT, MUTED) };
-                let b = egui::Button::new(RichText::new(label).color(color)).fill(fill).corner_radius(6.0).min_size(vec2(0.0, 26.0));
-                if ui.add(b).clicked() && !on {
-                    picked = Some(*value);
-                }
+    let id = ui.id().with("segmented");
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let w = &mut ui.visuals_mut().widgets;
+        for v in [&mut w.hovered, &mut w.active] {
+            v.weak_bg_fill = Color32::TRANSPARENT; // the highlight is the only box
+        }
+        let highlight = ui.painter().add(egui::Shape::Noop);
+        let (mut left, mut on_rect) = (None, None);
+        for (value, label) in options {
+            let on = *value == current;
+            let text = RichText::new(label).color(if on { Color32::WHITE } else { MUTED });
+            let r = ui.add(egui::Button::new(text)).on_hover_cursor(egui::CursorIcon::PointingHand);
+            left.get_or_insert(r.rect.left());
+            if on {
+                on_rect = Some(r.rect);
+            } else if r.clicked() {
+                picked = Some(*value);
             }
-        });
+        }
+        if let (Some(l), Some(r)) = (left, on_rect) {
+            // Relative to the control, so resizing the window doesn't animate.
+            let x = l + ui.ctx().animate_value_with_time(id.with("x"), r.left() - l, 0.16);
+            let w = ui.ctx().animate_value_with_time(id.with("w"), r.width(), 0.16);
+            let rect = Rect::from_min_size(pos2(x, r.top() + 1.0), vec2(w, r.height() - 2.0));
+            ui.painter().set(highlight, egui::Shape::rect_filled(rect, 7.0, SURFACE2));
+        }
     });
     picked
 }
 
-
-pub(super) fn modal_backdrop(ctx: &egui::Context) {
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("backdrop")));
-    painter.rect_filled(ctx.screen_rect(), 0.0, Color32::from_black_alpha(140));
-}
-
-/// Centered window without a title bar, over a dimmed backdrop.
+/// Centered window over a dimmed page.
 pub(super) fn modal(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut egui::Ui)) {
-    modal_backdrop(ctx);
+    let t = appear(ctx, ("backdrop", id), 0.18);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("backdrop")));
+    painter.rect_filled(ctx.screen_rect(), 0.0, Color32::from_black_alpha((150.0 * t) as u8));
     egui::Window::new(id)
         .id(egui::Id::new(id))
         .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
-        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .anchor(Align2::CENTER_CENTER, [0.0, 10.0 * (1.0 - t)])
         .fixed_size([width, 0.0])
-        .frame(Frame::window(&ctx.style()).inner_margin(Margin::same(18)))
+        .frame(Frame::window(&ctx.style()).inner_margin(Margin::same(20)))
         .show(ctx, add);
+}
+
+pub(super) fn modal_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(16.0).strong());
+    ui.add_space(4.0);
 }
 
 pub(super) fn status_line(ui: &mut egui::Ui, busy: bool, msg: &str, ok: bool) {
@@ -249,17 +253,21 @@ pub(super) fn autolock_label(m: u32) -> String {
     }
 }
 
-/// "Encrypting [=====     ] 45%  1.2 GB / 2.6 GB"
-pub(super) fn progress_row(ui: &mut egui::Ui, label: &str, fraction: f32, text: String, fill: Color32) {
-    ui.horizontal(|ui| {
-        ui.add_sized([84.0, 22.0], egui::Label::new(RichText::new(label).color(MUTED).small()));
-        let bar = egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
-            .desired_width(ui.available_width())
-            .desired_height(22.0)
-            .fill(fill)
-            .text(RichText::new(text).color(Color32::WHITE).size(12.5));
-        ui.add(bar);
-    });
+/// Hairline progress along the top of `rect`. None: working, but nothing to measure yet.
+pub(super) fn progress_line(ui: &egui::Ui, rect: Rect, fraction: Option<f32>, color: Color32) {
+    let line = Rect::from_min_size(rect.min, vec2(rect.width(), 2.0));
+    let p = ui.ctx().layer_painter(ui.layer_id());
+    p.rect_filled(line, 0.0, SURFACE2);
+    let (from, to) = match fraction {
+        Some(f) => (0.0, ui.ctx().animate_value_with_time(egui::Id::new("progress_line"), f.clamp(0.0, 1.0), 0.25)),
+        None => {
+            ui.ctx().request_repaint();
+            let x = (ui.input(|i| i.time) * 0.8).fract() as f32 * 1.3 - 0.3;
+            (x.max(0.0), (x + 0.3).min(1.0))
+        }
+    };
+    let at = |f: f32| line.left() + line.width() * f;
+    p.rect_filled(Rect::from_min_max(pos2(at(from), line.top()), pos2(at(to), line.bottom())), 0.0, color);
 }
 
 pub(super) fn fmt_eta(secs: f64) -> String {

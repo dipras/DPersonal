@@ -27,36 +27,77 @@ impl App {
         }
     }
 
-    /// Add files / Import folder / Settings / Lock. Returns true if Lock was clicked.
+    /// Right side of the top bar, the same on every page: search, sort, Add, Settings, Lock. Returns true if Lock was clicked.
     pub(super) fn toolbar_right(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut lock = false;
+        enum Add {
+            Files,
+            Folder,
+            Album,
+        }
+        let (mut lock, mut add) = (false, None);
         let owner = self.shared.private().is_some();
+        let home = self.place == Place::Albums;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if owner && icon_button(ui, icon::LOCK, "Lock private").clicked() {
+            if owner && ico_button(ui, Ico::Lock, "Lock private").clicked() {
                 lock = true;
             }
             if icon_button(ui, icon::SETTINGS, "Settings").clicked() {
                 self.open_settings();
             }
-            ui.add_space(6.0);
             let importing = self.shared.importing.load(Ordering::SeqCst);
-            if ui.add_enabled(!importing, primary("Add files")).on_hover_text("Media, ZIP or RAR. Or drop them here.").clicked() {
-                self.pick_files();
-            }
-            if ui
-                .add_enabled(!importing, egui::Button::new("Import folder"))
-                .on_hover_text("A folder becomes an album; its subfolders become albums")
-                .clicked()
-            {
-                self.pick_folder();
+            ui.add_enabled_ui(!importing, |ui| {
+                egui::menu::menu_custom_button(ui, primary("+  Add"), |ui| {
+                    ui.set_min_width(170.0);
+                    if ui.button("Files…").on_hover_text("Media, subtitles, ZIP or RAR. Or drop them in the window.").clicked() {
+                        add = Some(Add::Files);
+                        ui.close_menu();
+                    }
+                    if ui.button("Folder…").on_hover_text("A folder becomes an album; its subfolders become albums").clicked() {
+                        add = Some(Add::Folder);
+                        ui.close_menu();
+                    }
+                    if owner && home && ui.button("New album…").clicked() {
+                        add = Some(Add::Album);
+                        ui.close_menu();
+                    }
+                });
+            });
+            self.ui_sort(ui);
+            // Search takes what is left, up to a point.
+            let w = ui.available_width().clamp(90.0, 240.0);
+            let (text, hint) = if home { (&mut self.album_query, "Search") } else { (&mut self.query, "Search files") };
+            if search_box(ui, text, hint, w).changed() {
+                if home {
+                    self.refilter();
+                } else {
+                    self.recompute_view();
+                }
             }
         });
+        match add {
+            Some(Add::Files) => self.pick_files(),
+            Some(Add::Folder) => self.pick_folder(),
+            Some(Add::Album) => self.dialog = Some(Dialog::NewAlbum { name: String::new(), err: String::new() }),
+            None => {}
+        }
         lock
+    }
+
+    /// Fade for the page content; starts over on every page change.
+    pub(super) fn page_fade(&self, ctx: &egui::Context) -> f32 {
+        let page = match &self.place {
+            Place::Albums => "home",
+            Place::Album(id) => id.as_deref().unwrap_or("unsorted"),
+            Place::Games => "games",
+        };
+        appear(ctx, ("page", page, self.in_private), 0.22)
     }
 
     pub(super) fn open_settings(&mut self) {
         let c = self.shared.config.lock().unwrap().clone();
         self.settings = Some(SettingsForm {
+            edit_net: false,
+            edit_master: false,
             auto_lock: c.auto_lock_minutes,
             delete_after: c.delete_after_import,
             port: c.server_port,
@@ -115,79 +156,80 @@ impl App {
         }
     }
 
+    /// One quiet line at the bottom while something is imported, exported or moved. Details on hover.
     pub(super) fn ui_progress(&mut self, ctx: &egui::Context) {
-        let Some(p) = self.shared.progress.lock().unwrap().clone() else { return };
-        let mut dismiss = false;
+        let current = self.shared.progress.lock().unwrap().clone();
+        let shown = current.is_some();
+        let p = current.unwrap_or_default();
         let running = !p.finished && p.total > 0;
-        egui::TopBottomPanel::bottom("progress").frame(bar_frame()).show(ctx, |ui| {
-            // Header: what's happening + speed / time left.
-            ui.horizontal(|ui| {
-                let title = if !p.title.is_empty() {
-                    p.title.clone()
-                } else if !p.finished {
-                    if p.total == 0 {
-                        "Scanning…".to_string()
-                    } else {
-                        format!("Importing {} of {}", (p.done + 1).min(p.total), p.total)
-                    }
-                } else if p.total == 0 && p.errors.is_empty() {
-                    "No media found.".to_string()
+        let mut dismiss = false;
+        // Done without errors: goes away by itself.
+        if shown && p.finished && p.errors.is_empty() && on_screen(ctx, "progress_done") > 4.0 {
+            dismiss = true;
+        }
+        egui::TopBottomPanel::bottom("progress").frame(bar_frame()).show_separator_line(false).show_animated(ctx, shown, |ui| {
+            let title = if !p.title.is_empty() {
+                p.title.clone()
+            } else if !p.finished {
+                if p.total == 0 {
+                    "Scanning…".to_string()
                 } else {
-                    let mut parts = vec![format!("{} imported", p.imported)];
-                    if p.duplicates > 0 {
-                        parts.push(format!("{} duplicates skipped", p.duplicates));
-                    }
-                    if !p.errors.is_empty() {
-                        parts.push(format!("{} failed", p.errors.len()));
-                    }
-                    parts.join("  ·  ")
-                };
-                ui.label(RichText::new(title).strong());
-                if running {
-                    ui.label(RichText::new(truncate(&p.current, 70)).color(MUTED));
+                    format!("Importing {} of {}", (p.done + 1).min(p.total), p.total)
                 }
+            } else if p.total == 0 && p.errors.is_empty() {
+                "No media found".to_string()
+            } else {
+                let mut parts = vec![format!("{} imported", p.imported)];
+                if p.duplicates > 0 {
+                    parts.push(format!("{} duplicates skipped", p.duplicates));
+                }
+                if !p.errors.is_empty() {
+                    parts.push(format!("{} failed", p.errors.len()));
+                }
+                parts.join("  ·  ")
+            };
+            let row = ui.horizontal(|ui| {
+                ui.set_min_height(22.0);
+                ui.label(RichText::new(title).size(13.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if p.finished {
-                        if icon_button(ui, icon::CLOSE, "Dismiss").clicked() {
+                        if ui.add(egui::Button::new(RichText::new(icon::CLOSE).size(12.0).color(MUTED)).min_size(vec2(24.0, 22.0))).on_hover_text("Dismiss").clicked() {
                             dismiss = true;
                         }
                     } else if running {
-                        let mut info = Vec::new();
-                        if let Some(s) = p.speed() {
-                            info.push(format!("{}/s", fmt_size(s as u64)));
-                        }
+                        let mut info = format!("{:.0}%", p.total_fraction() * 100.0);
                         if let Some(e) = p.eta() {
-                            info.push(format!("{} left", fmt_eta(e)));
+                            info += &format!("  ·  {} left", fmt_eta(e));
                         }
-                        ui.label(RichText::new(info.join("  ·  ")).color(MUTED));
+                        ui.label(RichText::new(info).size(13.0).color(MUTED));
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(&p.current).size(13.0).color(MUTED)).truncate());
+                        });
                     }
                 });
             });
-
             if running {
-                // Current file.
-                let f = p.file_fraction();
-                let file_text = format!(
-                    "{:.0}%   {} / {}",
-                    f * 100.0,
-                    fmt_size(p.file_work.min(2 * p.file_size) / 2),
-                    fmt_size(p.file_size)
-                );
-                progress_row(ui, if p.phase.is_empty() { "File" } else { p.phase }, f, file_text, ACCENT);
-                // Everything.
-                let t = p.total_fraction();
-                let total_text = format!("{:.0}%   {} / {}", t * 100.0, fmt_size(p.processed()), fmt_size(p.bytes_total));
-                progress_row(ui, "Total", t, total_text, Color32::from_rgb(70, 110, 210));
-            } else if p.finished && p.total > 0 {
-                progress_row(ui, "Done", 1.0, format!("{} files  ·  {}", p.total, fmt_size(p.bytes_total)), OK);
+                row.response.on_hover_ui(|ui| {
+                    if !p.phase.is_empty() {
+                        ui.label(format!("{}: {} of {}", p.phase, fmt_size(p.file_work.min(2 * p.file_size) / 2), fmt_size(p.file_size)));
+                    }
+                    let speed = p.speed().map(|s| format!("  ·  {}/s", fmt_size(s as u64))).unwrap_or_default();
+                    ui.label(format!("Total: {} of {}{speed}", fmt_size(p.processed()), fmt_size(p.bytes_total)));
+                });
             }
             if !p.errors.is_empty() {
-                egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(96.0).show(ui, |ui| {
                     for e in &p.errors {
                         ui.label(RichText::new(e).color(DANGER).small());
                     }
                 });
             }
+            let (fraction, color) = match (p.finished, p.errors.is_empty()) {
+                (true, true) => (Some(1.0), OK),
+                (true, false) => (Some(1.0), DANGER),
+                _ => (running.then(|| p.total_fraction()), ACCENT),
+            };
+            progress_line(ui, ui.max_rect().expand2(vec2(16.0, 8.0)), fraction, color);
         });
         if dismiss {
             *self.shared.progress.lock().unwrap() = None;
@@ -195,31 +237,35 @@ impl App {
     }
 
     pub(super) fn ui_toast(&mut self, ctx: &egui::Context) {
+        const SHOW: f32 = 3.0;
         let Some((text, at)) = &self.toast else { return };
-        if at.elapsed() > Duration::from_secs(3) {
+        let age = at.elapsed().as_secs_f32();
+        if age > SHOW {
             self.toast = None;
             return;
         }
+        let t = fade_since(ctx, *at, 0.2) * ((SHOW - age) / 0.25).min(1.0);
         egui::Area::new(egui::Id::new("toast"))
-            .anchor(Align2::CENTER_BOTTOM, [0.0, -72.0])
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -64.0 + 10.0 * (1.0 - t)])
             .order(egui::Order::Foreground)
             .interactable(false)
             .show(ctx, |ui| {
-                Frame::default()
-                    .fill(SURFACE3)
-                    .corner_radius(20.0)
-                    .inner_margin(Margin::symmetric(16, 8))
-                    .shadow(ui.visuals().popup_shadow)
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(text.as_str()).color(Color32::WHITE));
-                    });
+                ui.set_opacity(t);
+                Frame::default().fill(SURFACE3).corner_radius(16.0).inner_margin(Margin::symmetric(14, 7)).show(ui, |ui| {
+                    ui.label(RichText::new(text.as_str()).size(13.5).color(Color32::WHITE));
+                });
             });
-        ctx.request_repaint_after(Duration::from_millis(500));
+        // Wake up for the fade-out.
+        if age < SHOW - 0.25 {
+            ctx.request_repaint_after(Duration::from_secs_f32(SHOW - 0.25 - age));
+        } else {
+            ctx.request_repaint();
+        }
     }
 
     /// Draw a cover-cropped thumbnail; requests it if not loaded. Returns true if drawn.
     pub(super) fn draw_thumb(&mut self, painter: &egui::Painter, rect: Rect, rounding: f32, tid: &str) -> bool {
-        if let Some((tex, used)) = self.textures.get_mut(tid) {
+        if let Some((tex, used, at)) = self.textures.get_mut(tid) {
             *used = self.frame_no;
             let [w, h] = tex.size();
             let (w, h) = (w as f32, h as f32);
@@ -231,7 +277,7 @@ impl App {
                 let m = (1.0 - w / (h * target)) / 2.0;
                 Rect::from_min_max(pos2(0.0, m), pos2(1.0, 1.0 - m))
             };
-            let img = egui::epaint::RectShape::filled(rect, rounding, Color32::WHITE).with_texture(tex.id(), uv);
+            let img = egui::epaint::RectShape::filled(rect, rounding, Color32::WHITE.gamma_multiply(fade_since(painter.ctx(), *at, 0.25))).with_texture(tex.id(), uv);
             painter.add(img);
             return true;
         }
@@ -250,16 +296,9 @@ impl App {
             ui.label(RichText::new(title).size(17.0).strong());
             ui.label(RichText::new(hint).color(MUTED));
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let w = 230.0;
-                ui.add_space((ui.available_width() - w) / 2.0);
-                if ui.add(primary("Add files")).clicked() {
-                    self.pick_files();
-                }
-                if ui.button("Import folder").clicked() {
-                    self.pick_folder();
-                }
-            });
+            if ui.add(link("Add files")).clicked() {
+                self.pick_files();
+            }
         });
     }
 }

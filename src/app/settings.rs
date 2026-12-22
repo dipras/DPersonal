@@ -13,6 +13,7 @@ impl App {
                 Ok(()) => {
                     form.net_msg = "Network password set.".into();
                     form.net_ok = true;
+                    form.edit_net = false;
                     form.has_net_pw = true;
                 }
                 Err(e) => {
@@ -26,6 +27,7 @@ impl App {
                 Ok(()) => {
                     form.msg = "Master password changed.".into();
                     form.ok = true;
+                    form.edit_master = false;
                 }
                 Err(e) => {
                     form.msg = e;
@@ -47,115 +49,127 @@ impl App {
         let server_err = crate::server::last_error();
         let lib_path = self.shared.library().root.display().to_string();
         let mut quit = false;
-        modal_backdrop(ctx);
-        egui::Window::new(RichText::new("Settings").strong())
-            .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .min_width(400.0)
-            .max_width(400.0)
-            .frame(Frame::window(&ctx.style()).inner_margin(Margin::same(18)))
-            .open(&mut open)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(ctx.screen_rect().height() - 140.0).show(ui, |ui| {
-                section_label(ui, "General");
-                egui::Grid::new("settings_grid").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                    if owner {
-                        ui.label("Auto-lock");
+        modal(ctx, "settings", 400.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Settings").size(16.0).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new(icon::CLOSE).color(MUTED)).min_size(vec2(28.0, 28.0))).on_hover_text("Close (Esc)").clicked() {
+                        open = false;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().auto_shrink([false, true]).min_scrolled_height(ctx.screen_rect().height() - 140.0).max_height(ctx.screen_rect().height() - 140.0).show(ui, |ui| {
+                if owner {
+                    row(ui, "Auto-lock", |ui| {
                         egui::ComboBox::from_id_salt("autolock").selected_text(autolock_label(form.auto_lock)).show_ui(ui, |ui| {
                             for m in [0, 2, 5, 10, 30, 60] {
-                                ui.selectable_value(&mut form.auto_lock, m, autolock_label(m));
+                                save |= ui.selectable_value(&mut form.auto_lock, m, autolock_label(m)).changed();
                             }
                         });
-                        ui.end_row();
-                    }
-                    ui.label("After import");
-                    ui.checkbox(&mut form.delete_after, "Delete originals");
-                    ui.end_row();
-                    ui.label("Library");
-                    ui.label(RichText::new(&lib_path).color(MUTED).small());
-                    ui.end_row();
-                    ui.label("Version");
-                    ui.label(RichText::new(concat!("DPersonal ", env!("CARGO_PKG_VERSION"))).color(MUTED));
-                    ui.end_row();
+                    });
+                }
+                row(ui, "Delete originals after import", |ui| {
+                    save |= switch(ui, &mut form.delete_after, "Delete originals after import").changed();
                 });
-                ui.add_space(4.0);
-                if ui.add(primary("Save")).clicked() {
-                    save = true;
-                }
+                row(ui, "Library", |ui| {
+                    ui.add(egui::Label::new(RichText::new(&lib_path).color(MUTED).small()).truncate()).on_hover_text(&lib_path);
+                });
 
-                ui.add_space(10.0);
-                section_label(ui, "Phone access");
+                gap(ui);
                 let mut on = server_on;
-                let allow = ui.add_enabled(form.has_net_pw || server_on, egui::Checkbox::new(&mut on, "Allow phone access on this network"));
-                if allow.changed() {
-                    toggle_server = Some(on);
-                }
+                row(ui, "Phone access", |ui| {
+                    ui.add_enabled_ui(form.has_net_pw || server_on, |ui| {
+                        if switch(ui, &mut on, "Phone access").changed() {
+                            toggle_server = Some(on);
+                        }
+                    });
+                });
                 if !form.has_net_pw {
                     ui.label(RichText::new("Set a network password first.").color(MUTED).small());
                 }
-                ui.horizontal(|ui| {
-                    ui.label("Port");
-                    ui.add(egui::DragValue::new(&mut form.port).range(1024..=65535));
-                    if form.port != cur_port && ui.button("Apply").clicked() {
-                        apply_port = true;
-                    }
-                });
-                match (&url, server_on) {
-                    (Some(u), _) => {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Running at").color(MUTED));
-                            ui.label(RichText::new(u.as_str()).color(OK).monospace());
-                        });
-                    }
-                    (None, true) if !server_err.is_empty() => {
-                        ui.label(RichText::new(&server_err).color(DANGER));
-                    }
-                    _ => {}
-                }
                 if server_on {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Closing the window keeps it running.").color(MUTED).small());
-                        if ui.small_button("Quit DPersonal").clicked() {
-                            quit = true;
+                    row(ui, "Port", |ui| {
+                        ui.add(egui::DragValue::new(&mut form.port).range(1024..=65535));
+                        if form.port != cur_port && ui.button("Apply").clicked() {
+                            apply_port = true;
                         }
                     });
+                    if url.is_none() && !server_err.is_empty() {
+                        ui.label(RichText::new(&server_err).color(DANGER));
+                    }
                 }
                 if let Some(u) = &url {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        qr(ui, u, 140.0);
+                        qr(ui, u, 128.0);
                         ui.vertical(|ui| {
-                            ui.label("Scan with the phone, then log in with the network password.");
-                            ui.label(RichText::new("Same Wi-Fi only. The phone shows a certificate warning once: Advanced → Proceed.").color(MUTED).small());
+                            ui.label(RichText::new(u.as_str()).monospace());
+                            ui.label(
+                                RichText::new("Scan on the same Wi-Fi and log in with the network password. The certificate warning shows once: Advanced → Proceed.")
+                                    .color(MUTED)
+                                    .small(),
+                            );
                         });
                     });
                 }
-                ui.add_space(10.0);
-                section_label(ui, "Network password");
-                ui.label(RichText::new("For phones and friends. Opening DPersonal on this PC needs none.").color(MUTED).small());
-                password_hint(ui, &mut form.net1, if form.has_net_pw { "New network password" } else { "Network password" });
-                password_hint(ui, &mut form.net2, "Confirm");
-                let label = if form.has_net_pw { "Change network password" } else { "Set network password" };
-                if ui.add_enabled(form.net_task.is_none(), egui::Button::new(label)).clicked() {
-                    set_net_pw = true;
+                row(ui, "Network password", |ui| {
+                    let label = if form.edit_net { "Cancel" } else if form.has_net_pw { "Change" } else { "Set" };
+                    if ui.add(link(label)).clicked() {
+                        form.edit_net = !form.edit_net;
+                        form.edit_master = false;
+                        form.net_msg.clear();
+                        form.net1.zeroize();
+                        form.net2.zeroize();
+                    }
+                });
+                if form.edit_net {
+                    ui.scope(|ui| {
+                        ui.set_opacity(appear(ctx, "edit_net", 0.2));
+                        ui.label(RichText::new("For phones and friends. Opening DPersonal on this PC needs none.").color(MUTED).small());
+                        password_hint(ui, &mut form.net1, "New network password");
+                        password_hint(ui, &mut form.net2, "Confirm");
+                        set_net_pw = wide_button(ui, None, "Save network password", form.net_task.is_some()).clicked();
+                    });
                 }
-                status_line(ui, form.net_task.is_some(), &form.net_msg, form.net_ok);
+                status_line(ui, false, &form.net_msg, form.net_ok);
 
                 if owner {
-                    ui.add_space(10.0);
-                    section_label(ui, "Master password");
-                    password_hint(ui, &mut form.old, "Current master password");
-                    password_hint(ui, &mut form.new1, "New master password");
-                    password_hint(ui, &mut form.new2, "Confirm new master password");
-                    if ui.add_enabled(form.task.is_none(), egui::Button::new("Change master password")).clicked() {
-                        change_pw = true;
+                    gap(ui);
+                    row(ui, "Master password", |ui| {
+                        if ui.add(link(if form.edit_master { "Cancel" } else { "Change" })).clicked() {
+                            form.edit_master = !form.edit_master;
+                            form.edit_net = false;
+                            form.msg.clear();
+                            form.old.zeroize();
+                            form.new1.zeroize();
+                            form.new2.zeroize();
+                        }
+                    });
+                    if form.edit_master {
+                        ui.scope(|ui| {
+                            ui.set_opacity(appear(ctx, "edit_master", 0.2));
+                            password_hint(ui, &mut form.old, "Current master password");
+                            password_hint(ui, &mut form.new1, "New master password");
+                            password_hint(ui, &mut form.new2, "Confirm");
+                            change_pw = wide_button(ui, None, "Save master password", form.task.is_some()).clicked();
+                        });
                     }
-                    status_line(ui, form.task.is_some(), &form.msg, form.ok);
                 }
+                status_line(ui, false, &form.msg, form.ok);
+
+                gap(ui);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(concat!("DPersonal ", env!("CARGO_PKG_VERSION"))).color(MUTED).small());
+                    if server_on {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let b = egui::Button::new(RichText::new("Quit DPersonal").color(MUTED).small());
+                            quit = ui.add(b).on_hover_text("Closing the window keeps phone access running").clicked();
+                        });
+                    }
                 });
             });
+        });
         if let Some(on) = toggle_server {
             self.shared.config.lock().unwrap().server_enabled = on;
             let _ = self.shared.save_config();
@@ -182,15 +196,9 @@ impl App {
                 c.auto_lock_minutes = form.auto_lock;
                 c.delete_after_import = form.delete_after;
             }
-            match self.shared.save_config() {
-                Ok(()) => {
-                    form.msg = "Saved.".into();
-                    form.ok = true;
-                }
-                Err(e) => {
-                    form.msg = format!("{e:#}");
-                    form.ok = false;
-                }
+            if let Err(e) = self.shared.save_config() {
+                form.msg = format!("{e:#}");
+                form.ok = false;
             }
         }
         if set_net_pw {
@@ -257,6 +265,21 @@ impl App {
             }
         }
     }
+}
+
+/// Name on the left, control on the right.
+fn row(ui: &mut egui::Ui, name: &str, control: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.0);
+        ui.label(name);
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
+}
+
+fn gap(ui: &mut egui::Ui) {
+    ui.add_space(6.0);
+    ui.separator();
+    ui.add_space(2.0);
 }
 
 /// QR code on a white square.

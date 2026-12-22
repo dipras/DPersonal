@@ -45,23 +45,19 @@ impl App {
         let mut lock = false;
         let mut add = false;
         let mut add_archive = false;
-        egui::TopBottomPanel::top("games_bar").frame(bar_frame()).show(ctx, |ui| {
+        egui::TopBottomPanel::top("games_bar").frame(bar_frame()).show_separator_line(false).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 self.ui_tabs(ui);
-                ui.label(RichText::new(self.games.len().to_string()).color(MUTED));
-                ui.add_space(12.0);
-                search_box(ui, &mut self.game_query, "Search", 220.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(ui, icon::LOCK, "Lock").clicked() {
+                    if ico_button(ui, Ico::Lock, "Lock private").clicked() {
                         lock = true;
                     }
                     if icon_button(ui, icon::SETTINGS, "Settings").clicked() {
                         self.open_settings();
                     }
-                    ui.add_space(6.0);
                     let busy = self.shared.importing.load(Ordering::SeqCst);
                     ui.add_enabled_ui(!busy, |ui| {
-                        ui.menu_button(RichText::new("Add game  ▾").color(Color32::WHITE), |ui| {
+                        egui::menu::menu_custom_button(ui, primary("+  Add"), |ui| {
                             if ui.button("From folder…").clicked() {
                                 add = true;
                                 ui.close_menu();
@@ -74,6 +70,8 @@ impl App {
                         .response
                         .on_hover_text("Or drop a game folder, ZIP or RAR here");
                     });
+                    let w = ui.available_width().clamp(90.0, 240.0);
+                    search_box(ui, &mut self.game_query, "Search", w);
                 });
             });
             if !self.game_tags.is_empty() {
@@ -98,6 +96,7 @@ impl App {
         let mut act: Option<GameAct> = None;
         let mut recheck = false;
         egui::CentralPanel::default().frame(body_frame()).show(ctx, |ui| {
+            ui.set_opacity(self.page_fade(ctx));
             if !self.vc_ok {
                 Frame::default().fill(Color32::from_rgb(58, 46, 20)).corner_radius(10.0).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -289,9 +288,6 @@ impl App {
                 }
             }
         }
-        if hovered {
-            painter.rect_stroke(cover, 10.0, Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Outside);
-        }
 
         // ⋯ menu (top right), also on right-click.
         let menu_rect = Rect::from_min_size(pos2(cover.right() - 38.0, cover.top() + 6.0), vec2(32.0, 28.0));
@@ -315,41 +311,24 @@ impl App {
         }
 
         // Title, meta, tags.
-        let mut y = cover.bottom() + 8.0;
-        let font = FontId::proportional(15.0);
-        let title = if painter.layout_no_wrap(g.name.clone(), font.clone(), TEXT).size().x > w {
-            truncate(&g.name, (w / 8.0) as usize)
-        } else {
-            g.name.clone()
-        };
-        painter.text(pos2(rect.left(), y), Align2::LEFT_TOP, title, font, TEXT);
-        y += 21.0;
-        let played = g.last_played.map(|t| fmt_ago(t)).unwrap_or_else(|| "Never played".into());
-        painter.text(pos2(rect.left(), y), Align2::LEFT_TOP, format!("{played}  ·  {}", fmt_size(g.content)), FontId::proportional(12.5), MUTED);
-        y += 19.0;
-        let mut x = rect.left();
-        for t in &g.tags {
-            let gal = painter.layout_no_wrap(t.clone(), FontId::proportional(11.5), GAME_TEXT);
-            let size = gal.size() + vec2(12.0, 4.0);
-            if x + size.x > rect.right() {
-                break;
-            }
-            let r = Rect::from_min_size(pos2(x, y), size);
-            painter.rect_filled(r, 4.0, GAME_SOFT);
-            painter.galley(r.min + vec2(6.0, 2.0), gal, GAME_TEXT);
-            x += size.x + 5.0;
+        painter.galley(pos2(rect.left(), cover.bottom() + 7.0), one_line(&painter, &g.name, 14.5, TEXT, w), TEXT);
+        let mut meta = g.last_played.map(fmt_ago).unwrap_or_else(|| "Never played".into());
+        meta += &format!("  ·  {}", fmt_size(g.content));
+        if !g.tags.is_empty() {
+            meta += &format!("  ·  {}", g.tags.join(", "));
         }
+        painter.galley(pos2(rect.left(), cover.bottom() + 27.0), one_line(&painter, &meta, 12.5, MUTED, w), MUTED);
         act
     }
 
     /// Draw a texture scaled to fit inside `rect` (no cropping). Requests it if not loaded.
     fn draw_fit(&mut self, painter: &egui::Painter, rect: Rect, tid: &str) -> bool {
-        if let Some((tex, used)) = self.textures.get_mut(tid) {
+        if let Some((tex, used, at)) = self.textures.get_mut(tid) {
             *used = self.frame_no;
             let [w, h] = tex.size();
             let scale = (rect.width() / w as f32).min(rect.height() / h as f32);
             let r = Rect::from_center_size(rect.center(), vec2(w as f32 * scale, h as f32 * scale));
-            painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(fade_since(painter.ctx(), *at, 0.25)));
             return true;
         }
         if !self.pending.contains(tid) && !self.failed.contains(tid) {
@@ -385,15 +364,8 @@ impl App {
         let vault_root = self.shared.vault().root;
         let vc_ok = self.vc_ok;
         let (mut close, mut submit) = (false, false);
-        modal_backdrop(ctx);
-        egui::Window::new(RichText::new(title).strong())
-            .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .fixed_size([440.0, 0.0])
-            .frame(Frame::window(&ctx.style()).inner_margin(Margin::same(18)))
-            .show(ctx, |ui| {
+        modal(ctx, "game_dialog", 440.0, |ui| {
+                modal_title(ui, title);
                 match dialog {
                     GameDialog::Scanning(_) => {
                         ui.horizontal(|ui| {
@@ -565,13 +537,12 @@ fn game_metrics(avail: f32) -> (usize, f32, f32, f32) {
     let cols = ((avail + CARD_GAP) / (180.0 + CARD_GAP)).floor().max(1.0) as usize;
     let w = ((avail - CARD_GAP * (cols as f32 - 1.0)) / cols as f32).floor();
     let cover_h = (w * 4.0 / 3.0).floor();
-    (cols, w, cover_h, cover_h + 70.0)
+    (cols, w, cover_h, cover_h + 46.0)
 }
 
-/// No excluded tag, and all (or any) included tags.
-/// Game tag chip (teal, square-ish, no '#', so it doesn't look like a media tag).
+/// Game tag chip (no '#', so it doesn't look like a media tag).
 fn game_chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).size(13.0).color(GAME_TEXT)).fill(GAME_SOFT).corner_radius(5.0).min_size(vec2(0.0, 26.0)))
+    chip(ui, text)
 }
 
 /// Card menu (⋯ and right-click).
