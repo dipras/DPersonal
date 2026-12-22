@@ -58,9 +58,61 @@ jobs:
           name: dpersonal-setup
           path: dist/dpersonal-setup.exe
 
-      - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  linux:
+    # The oldest supported runner, so the binary also runs on older distros (glibc 2.35).
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
         with:
-          files: dist/dpersonal-setup.exe
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web app
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Used by the tests only: libmpv is loaded at runtime, fonts are found through fontconfig.
+      - name: Get libmpv and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpv1 fontconfig fonts-noto-core fonts-noto-cjk
+
+      - name: Test
+        run: cargo test
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          tar -C target/release -czf dist/dpersonal-linux-x86_64.tar.gz dpersonal
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dpersonal-linux
+          path: dist/dpersonal-linux-x86_64.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
           generate_release_notes: true

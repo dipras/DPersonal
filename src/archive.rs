@@ -228,6 +228,7 @@ pub fn find(paths: &[PathBuf]) -> Vec<PathBuf> {
 // ------------------------------------------------------------ whole archives (games)
 
 /// "a/../b", "C:\x", "/x" → None. Otherwise a relative path.
+#[cfg_attr(not(windows), allow(dead_code))] // games
 fn safe_rel(inner: &str) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for part in inner.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".") {
@@ -240,6 +241,7 @@ fn safe_rel(inner: &str) -> Option<PathBuf> {
 }
 
 /// Every file in the archive: (path inside the archive, safe relative path, size).
+#[cfg_attr(not(windows), allow(dead_code))] // games
 pub fn list_all(path: &Path) -> Result<Vec<(String, PathBuf, u64)>> {
     let mut out = Vec::new();
     match format(path).ok_or_else(|| anyhow!("not a ZIP or RAR"))? {
@@ -280,6 +282,7 @@ pub fn list_all(path: &Path) -> Result<Vec<(String, PathBuf, u64)>> {
 }
 
 /// Extract the listed files (inner path → destination file). `progress(i, bytes)` while writing file i.
+#[cfg_attr(not(windows), allow(dead_code))] // games
 pub fn extract(path: &Path, files: &[(String, PathBuf)], progress: &mut dyn FnMut(usize, u64)) -> Result<()> {
     let index: std::collections::HashMap<&str, usize> = files.iter().enumerate().map(|(i, (inner, _))| (inner.as_str(), i)).collect();
     let mut done = vec![false; files.len()];

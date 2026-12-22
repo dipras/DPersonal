@@ -138,7 +138,6 @@ impl Uploads {
         } else {
             bail!("bad_type");
         };
-        #[cfg(windows)]
         if let Some(free) = crate::games::disk_free(&sess.vault.root) {
             // staging + vault copy (+ the extracted archive)
             if free < size.saturating_mul(3) + (256 << 20) {

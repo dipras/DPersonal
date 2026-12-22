@@ -42,7 +42,7 @@ impl App {
         }
     }
 
-    /// Files/folders dropped from Explorer.
+    /// Files/folders dropped from the file manager.
     pub(super) fn handle_drop(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         let games = self.place == Place::Games;

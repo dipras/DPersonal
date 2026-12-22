@@ -1,16 +1,20 @@
-//! Video player on libmpv, loaded at runtime from libmpv-2.dll.
+//! Video player on libmpv, loaded at runtime (libmpv-2.dll / libmpv.so.2).
 //!
-//! - mpv renders into a child HWND inside the app window (`wid`).
+//! - Windows: mpv renders into a child HWND inside the app window (`wid`).
+//!   Linux: into a texture drawn by egui (see `gl_video`).
 //! - Media is read through a custom `vault://<id>` stream: chunks are decrypted in memory
 //!   on demand. No plaintext on disk, no network port.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+#[cfg(windows)]
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{anyhow, bail, Context, Result};
+#[cfg(windows)]
+use anyhow::anyhow;
+use anyhow::{bail, Context, Result};
 use libloading::Library;
 
 use crate::object::ObjectReader;
@@ -112,6 +116,8 @@ struct Api {
     terminate_destroy: unsafe extern "C" fn(*mut c_void),
     stream_cb_add_ro: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void, OpenFn) -> c_int,
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    #[cfg(not(windows))]
+    render: crate::gl_video::RenderApi,
 }
 
 unsafe fn sym<T: Copy>(lib: &Library, name: &str) -> Result<T> {
@@ -119,6 +125,7 @@ unsafe fn sym<T: Copy>(lib: &Library, name: &str) -> Result<T> {
     Ok(*s)
 }
 
+#[cfg(windows)]
 fn dll_candidates() -> Vec<PathBuf> {
     let names = ["libmpv-2.dll", "mpv-2.dll", "mpv-1.dll"];
     let mut dirs = Vec::new();
@@ -133,15 +140,24 @@ fn dll_candidates() -> Vec<PathBuf> {
     dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).collect()
 }
 
+#[cfg(windows)]
+fn load_lib() -> Result<Library> {
+    let path = dll_candidates()
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| anyhow!("libmpv-2.dll not found (put it next to the exe)"))?;
+    // SAFETY: loading libmpv.
+    unsafe { Library::new(&path) }.with_context(|| format!("can't load {}", path.display()))
+}
+
 impl Api {
     fn load() -> Result<Self> {
-        let path = dll_candidates()
-            .into_iter()
-            .find(|p| p.is_file())
-            .ok_or_else(|| anyhow!("libmpv-2.dll not found (put it next to the exe)"))?;
-        // SAFETY: loading libmpv; signatures follow client.h / stream_cb.h.
+        #[cfg(windows)]
+        let lib = load_lib()?;
+        #[cfg(not(windows))]
+        let lib = crate::gl_video::load_libmpv()?;
+        // SAFETY: signatures follow client.h / stream_cb.h / render.h.
         unsafe {
-            let lib = Library::new(&path).with_context(|| format!("can't load {}", path.display()))?;
             Ok(Self {
                 create: sym(&lib, "mpv_create")?,
                 initialize: sym(&lib, "mpv_initialize")?,
@@ -155,6 +171,14 @@ impl Api {
                 terminate_destroy: sym(&lib, "mpv_terminate_destroy")?,
                 stream_cb_add_ro: sym(&lib, "mpv_stream_cb_add_ro")?,
                 error_string: sym(&lib, "mpv_error_string")?,
+                #[cfg(not(windows))]
+                render: crate::gl_video::RenderApi {
+                    create: sym(&lib, "mpv_render_context_create")?,
+                    set_update_callback: sym(&lib, "mpv_render_context_set_update_callback")?,
+                    update: sym(&lib, "mpv_render_context_update")?,
+                    render: sym(&lib, "mpv_render_context_render")?,
+                    free: sym(&lib, "mpv_render_context_free")?,
+                },
                 _lib: lib,
             })
         }
@@ -443,35 +467,51 @@ pub struct VideoState {
     pub muted: bool,
 }
 
+/// The app window's HWND.
+#[cfg(windows)]
+pub type VideoHost = isize;
+#[cfg(not(windows))]
+pub use crate::gl_video::VideoHost;
+
 pub struct Player {
     inner: Arc<Inner>,
+    #[cfg(windows)]
     parent: isize,
+    #[cfg(windows)]
     child: isize,
+    #[cfg(windows)]
     visible: bool,
+    #[cfg(windows)]
     last_rect: [i32; 4],
+    #[cfg(not(windows))]
+    video: Arc<crate::gl_video::GlVideo>,
     pub events: Receiver<PlayerEvent>,
 }
 
 impl Player {
-    pub fn new(parent_hwnd: isize, shared: Arc<Shared>) -> Result<Self> {
+    pub fn new(host: VideoHost, shared: Arc<Shared>) -> Result<Self> {
         let api = Api::load()?;
         #[cfg(windows)]
-        let child = win::create_child(parent_hwnd);
-        #[cfg(not(windows))]
-        let child: isize = 0;
+        let child = win::create_child(host);
+        #[cfg(windows)]
         if child == 0 {
             bail!("can't create video window");
         }
+        #[cfg(not(windows))]
+        crate::gl_video::c_numeric_locale();
 
         let handle = unsafe { (api.create)() };
         if handle.is_null() {
             bail!("mpv_create failed");
         }
-        let wid = child.to_string();
+        #[cfg(windows)]
+        let output = ("wid", child.to_string());
+        #[cfg(not(windows))]
+        let output = ("vo", "libmpv".to_string());
         let options: &[(&str, &str)] = &[
             ("config", "no"), // ignore the user's mpv.conf
             ("terminal", "no"),
-            ("wid", &wid),
+            (output.0, &output.1),
             ("hwdec", "auto-safe"),
             ("keep-open", "yes"),
             ("idle", "yes"),
@@ -511,6 +551,16 @@ impl Player {
             bail!("can't register vault:// ({msg})");
         }
 
+        // Before the first file: without it vo=libmpv has nowhere to draw.
+        #[cfg(not(windows))]
+        let video = match crate::gl_video::GlVideo::new(api.render, handle, host, &notifier) {
+            Ok(v) => Arc::new(v),
+            Err(e) => {
+                unsafe { (api.terminate_destroy)(handle) };
+                return Err(e);
+            }
+        };
+
         let inner = Arc::new(Inner { api, handle, alive: Mutex::new(true) });
 
         // Screenshots disabled: they would write plaintext to disk.
@@ -543,7 +593,20 @@ impl Player {
         let ev_inner = inner.clone();
         std::thread::spawn(move || event_loop(ev_inner, tx, notifier));
 
-        Ok(Self { inner, parent: parent_hwnd, child, visible: false, last_rect: [0; 4], events: rx })
+        Ok(Self {
+            inner,
+            #[cfg(windows)]
+            parent: host,
+            #[cfg(windows)]
+            child,
+            #[cfg(windows)]
+            visible: false,
+            #[cfg(windows)]
+            last_rect: [0; 4],
+            #[cfg(not(windows))]
+            video,
+            events: rx,
+        })
     }
 
     pub fn handle(&self) -> PlayerHandle {
@@ -562,6 +625,8 @@ impl Player {
 
     /// Shut mpv down; `PlayerEvent::Shutdown` follows once it is destroyed.
     pub fn quit(&self) {
+        #[cfg(not(windows))]
+        self.video.free();
         let _ = self.inner.command(&["quit"]);
     }
 
@@ -603,7 +668,13 @@ impl Player {
         let _ = self.inner.command(&["cycle", "mute"]);
     }
 
-    /// Place the video at a physical-pixel rect inside the window, or hide it.
+    /// The current frame as an egui shape filling `rect`.
+    #[cfg(not(windows))]
+    pub fn shape(&self, rect: eframe::egui::Rect) -> eframe::egui::Shape {
+        self.video.shape(rect)
+    }
+
+    /// Place the video at a physical-pixel rect inside the window, or hide it. (Linux: it is part of the UI, see `shape`.)
     pub fn set_rect(&mut self, rect: Option<[i32; 4]>) {
         #[cfg(windows)]
         match rect {
@@ -628,7 +699,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        let _ = self.inner.command(&["quit"]);
+        self.quit();
     }
 }
 
@@ -677,8 +748,8 @@ fn event_loop(inner: Arc<Inner>, tx: mpsc::Sender<PlayerEvent>, shared: Arc<Shar
 }
 
 #[cfg(test)]
-mod tests {
-    //! End-to-end with the real libmpv (skipped if lib\libmpv-2.dll is missing).
+pub mod tests {
+    //! End-to-end with the real libmpv (skipped if it is missing).
     use super::*;
     use crate::index::{Item, Kind};
     use crate::shared::Session;
@@ -745,6 +816,25 @@ mod tests {
         }
     }
 
+    /// A 4 s test pattern, encoded with mpv itself.
+    fn encode_sample(api: &Api, dst: &std::path::Path) {
+        let enc = H::new(api, &[
+            ("config", "no"),
+            ("terminal", "no"),
+            ("idle", "no"),
+            ("o", dst.to_str().unwrap()),
+            ("of", "mp4"),
+            ("ovc", "mpeg4"),
+        ]);
+        enc.cmd(&["loadfile", "av://lavfi:testsrc2=duration=4:size=640x360:rate=25"]);
+        enc.wait_for(MPV_EVENT_END_FILE, 60.0);
+    }
+
+    #[cfg(not(windows))]
+    pub fn sample_video(dst: &std::path::Path) {
+        encode_sample(&Api::load().unwrap(), dst);
+    }
+
     #[test]
     fn play_encrypted_video_through_vault_protocol() {
         let Ok(api) = Api::load() else {
@@ -755,26 +845,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("sample.mp4");
 
-        // 1. Encode a 4 s sample video with mpv.
-        {
-            let enc = H::new(&api, &[
-                ("config", "no"),
-                ("terminal", "no"),
-                ("idle", "no"),
-                ("o", src.to_str().unwrap()),
-                ("of", "mp4"),
-                ("ovc", "mpeg4"),
-            ]);
-            enc.cmd(&["loadfile", "av://lavfi:testsrc2=duration=4:size=640x360:rate=25"]);
-            enc.wait_for(MPV_EVENT_END_FILE, 60.0);
-        }
+        encode_sample(&api, &src);
         let len = std::fs::metadata(&src).unwrap().len();
         assert!(len > 10_000, "sample too small: {len}");
         if let Some(out) = std::env::var_os("DPV_SAMPLE_OUT") {
             let _ = std::fs::copy(&src, out);
         }
 
-        // 2. Encrypt it into a vault.
+        // 1. Encrypt it into a vault.
         let vault = Vault::new(dir.join("vault"));
         let (master, mut index) = vault.create("test-password").unwrap();
         let id = crypto::random_id();
@@ -798,7 +876,7 @@ mod tests {
         shared.set_session(Session { vault, master, index: Mutex::new(index) });
         shared.desktop_private.store(true, std::sync::atomic::Ordering::SeqCst);
 
-        // 3. Play via vault:// (headless): duration, seek, clean EOF.
+        // 2. Play via vault:// (headless): duration, seek, clean EOF.
         let p = H::new(&api, &[
             ("config", "no"),
             ("terminal", "no"),
@@ -820,11 +898,11 @@ mod tests {
         p.cmd(&["seek", "50", "absolute-percent"]);
         assert_eq!(p.wait_for(MPV_EVENT_END_FILE, 30.0), 0, "should end with EOF, not error");
 
-        // 4. Unknown id must fail.
+        // 3. Unknown id must fail.
         p.cmd(&["loadfile", &format!("vault://{}", crypto::random_id())]);
         assert_eq!(p.wait_for(MPV_EVENT_END_FILE, 20.0), MPV_END_FILE_REASON_ERROR);
 
-        // 5. Locked vault must fail.
+        // 4. Locked vault must fail.
         shared.lock();
         p.cmd(&["loadfile", &format!("vault://{id}")]);
         assert_eq!(p.wait_for(MPV_EVENT_END_FILE, 20.0), MPV_END_FILE_REASON_ERROR);

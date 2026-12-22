@@ -35,6 +35,7 @@ pub fn jpeg_thumb(img: &DynamicImage) -> Option<Vec<u8>> {
 }
 
 /// Game cover: fit within 600x800, JPEG.
+#[cfg_attr(not(windows), allow(dead_code))] // games
 pub fn cover_jpeg(bytes: &[u8]) -> Result<Vec<u8>> {
     let img = decode_image(bytes)?;
     let img = if img.width() > 600 || img.height() > 800 { img.thumbnail(600, 800) } else { img };

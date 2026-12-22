@@ -112,7 +112,7 @@ impl App {
 
     pub(super) fn show_in_mpv(&mut self) {
         if self.player.is_none() && self.player_error.is_none() {
-            match self.hwnd {
+            match self.host {
                 Some(h) => match Player::new(h, self.shared.clone()) {
                     Ok(p) => self.player = Some(p),
                     Err(e) => self.player_error = Some(format!("{e:#}")),
@@ -277,6 +277,19 @@ impl App {
                         (rect.width() * ppp).round() as i32,
                         (rect.height() * ppp).round() as i32,
                     ]);
+                    // Drawn by egui here, so clicks come to us too (on Windows mpv's window gets them).
+                    #[cfg(not(windows))]
+                    if let Some(p) = &self.player {
+                        ui.painter().add(p.shape(rect));
+                        let resp = ui.allocate_rect(rect, Sense::click());
+                        if resp.clicked() {
+                            action = Some(Action::Step(-1));
+                        } else if resp.secondary_clicked() {
+                            action = Some(Action::Step(1));
+                        } else if resp.middle_clicked() {
+                            p.toggle_pause();
+                        }
+                    }
                 }
                 Content::Failed(msg) => {
                     let resp = ui.allocate_rect(rect, Sense::click());

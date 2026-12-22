@@ -11,6 +11,9 @@ use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, PointerButton, Rect, RichText, Sense, Stroke,
     TextureHandle,
 };
+#[cfg(not(windows))]
+use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use zeroize::Zeroize;
 
@@ -19,7 +22,7 @@ use crate::games::{self, MountState, Scan};
 use crate::importer;
 use crate::index::{normalize_tag, Album, Game, Item, Kind};
 use crate::loader::{Done, Loader};
-use crate::player::{Player, PlayerEvent, VideoState};
+use crate::player::{Player, PlayerEvent, VideoHost, VideoState};
 use crate::shared::{Session, Shared};
 use crate::thumbs;
 use crate::vault::Vault;
@@ -36,6 +39,8 @@ mod shell;
 mod theme;
 mod viewer;
 mod widgets;
+#[cfg(all(test, not(windows)))]
+mod window_test;
 
 use theme::*;
 use widgets::*;
@@ -205,7 +210,8 @@ struct Closing {
 pub struct App {
     shared: Arc<Shared>,
     screen: Screen,
-    hwnd: Option<isize>,
+    /// What the player draws on.
+    host: Option<VideoHost>,
     /// Closing: waiting for mpv to shut down and the vault to lock before the window goes.
     closing: Option<Closing>,
     close_ready: bool,
@@ -309,7 +315,7 @@ impl App {
             path: lib.root.display().to_string(),
             shared,
             screen,
-            hwnd: None,
+            host: None,
             closing: None,
             close_ready: false,
             msg: String::new(),
@@ -426,15 +432,28 @@ impl App {
     }
 }
 
+#[cfg(windows)]
+fn video_host(frame: &eframe::Frame) -> Option<VideoHost> {
+    match frame.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn video_host(frame: &eframe::Frame) -> Option<VideoHost> {
+    Some(match frame.display_handle().ok()?.as_raw() {
+        RawDisplayHandle::Wayland(d) => VideoHost::Wayland(d.display.as_ptr()),
+        RawDisplayHandle::Xlib(d) => d.display.map_or(VideoHost::Other, |p| VideoHost::X11(p.as_ptr())),
+        _ => VideoHost::Other,
+    })
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.frame_no += 1;
-        if self.hwnd.is_none() {
-            if let Ok(h) = frame.window_handle() {
-                if let RawWindowHandle::Win32(w) = h.as_raw() {
-                    self.hwnd = Some(w.hwnd.get());
-                }
-            }
+        if self.host.is_none() {
+            self.host = video_host(frame);
         }
 
         // The mpv video window is a child of ours, run by mpv's thread: destroying our window

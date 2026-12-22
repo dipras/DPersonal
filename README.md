@@ -1,14 +1,16 @@
 # DPersonal
 
-Media library with gallery and video player, shared with friends over the network, with a hidden encrypted private vault inside. Rust (egui) + libmpv.
+Media library with gallery and video player, shared with friends over the network, with a hidden encrypted private vault inside. Rust (egui) + libmpv. Windows and Linux (Wayland and X11).
 
 ```powershell
 cargo run --release
 ```
 
-Videos need `libmpv-2.dll`: `lib\` during development, next to the exe for release.
+Build `web/` first (see [Phone / friends](#phone--friends-lan)). Videos need libmpv. Windows: `libmpv-2.dll` in `lib\` during development, next to the exe for release. Linux: the system package (`libmpv2` on Debian/Ubuntu, `mpv-libs` on Fedora, `mpv` on Arch).
 
 ## Install
+
+### Windows
 
 ```powershell
 cargo build --release
@@ -17,13 +19,25 @@ copy target\release\dpersonal.exe dist\dpersonal-setup.exe
 
 Run `dpersonal-setup.exe` → **Install**. It copies itself to `%LOCALAPPDATA%\DPersonal`, adds Start Menu and Desktop shortcuts, the `dpersonal` command and an entry in Settings → Apps (uninstall there; the library and settings are kept). Release builds bundle `libmpv-2.dll`.
 
+### Linux
+
+Install libmpv (above), then from `dpersonal-linux-x86_64.tar.gz` or your own `target/release`:
+
+```sh
+./dpersonal --install
+```
+
+It copies itself to `~/.local/bin` and adds an app menu entry (no root). `dpersonal --uninstall` removes both; the library and settings (`~/.config/DPersonal`) are kept. `dpersonal --stop` quits it when it runs in the background.
+
+Not on Linux: the Games tab (games already in a vault stay untouched), and drag & drop from the file manager on Wayland (use **Add files** / **Import folder**).
+
 ## Library and private vault
 
 ```
 <library>\              public library (visible folder)
   library.json          network password check
   index.json, objects\  plain media and thumbnails
-  .cache\               private vault (Hidden + System): encrypted
+  .cache\               private vault (hidden): encrypted
 ```
 
 1. First start: create the library (pick a folder). An existing standalone vault can be moved into it.
@@ -33,7 +47,7 @@ Run `dpersonal-setup.exe` → **Install**. It copies itself to `%LOCALAPPDATA%\D
 
 **Add files** (into the open album), **Import folder**, or drag & drop. A folder becomes an album; its subfolders become albums. A ZIP or RAR becomes one album named after the archive (multi-part RAR: pick `.part1.rar`). Encrypted archives are not supported.
 
-## Games (private)
+## Games (private, Windows only)
 
 Needs [VeraCrypt](https://veracrypt.io). **Games → Add game ▾** → from a folder or a ZIP/RAR (or drop one): each game goes into its own VeraCrypt container (NTFS, game size + 20%) inside the private vault; archives are extracted straight into it. Creating a container asks for admin once. The container password is derived from the vault key.
 
@@ -41,7 +55,7 @@ Needs [VeraCrypt](https://veracrypt.io). **Games → Add game ▾** → from a f
 
 ## Phone / friends (LAN)
 
-1. Settings → **Network password** (for phones and friends), then Phone access → **Allow phone access on this network**. Windows Firewall asks once: allow **Private** networks only.
+1. Settings → **Network password** (for phones and friends), then Phone access → **Allow phone access on this network**. Windows Firewall asks once: allow **Private** networks only. On Linux, open the port (8443/tcp) if you use a firewall.
 2. Scan the QR code, accept the certificate warning once, log in with the network password.
 3. Closing the window keeps the server running in the background. Opening DPersonal again shows the window; Settings → **Quit DPersonal** stops it.
 
@@ -63,4 +77,4 @@ On the phone the same 5-tap trigger on the title opens private for that device o
 
 Deleting originals on an SSD doesn't guarantee they're unrecoverable.
 
-`cargo test` runs crypto, vault, library, server API and libmpv playback tests.
+`cargo test` runs crypto, vault, library, server API and libmpv playback tests. On Linux `cargo test -- --ignored window` also plays a video in the real window.

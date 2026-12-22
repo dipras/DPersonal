@@ -1,4 +1,4 @@
-//! App settings, stored at %APPDATA%\DPersonal\config.json.
+//! App settings, stored at %APPDATA%\DPersonal\config.json (Linux: ~/.config/DPersonal/config.json).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,12 +41,31 @@ fn env_dir(var: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The user's home folder.
+pub fn home() -> PathBuf {
+    env_dir(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+}
+
+/// An XDG base folder; the spec says to ignore relative values.
+#[cfg(not(windows))]
+pub fn xdg_dir(var: &str, default: &str) -> PathBuf {
+    std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(default))
+}
+
+/// Where apps keep their settings folder.
+fn settings_root() -> PathBuf {
+    #[cfg(windows)]
+    return env_dir("APPDATA");
+    #[cfg(not(windows))]
+    xdg_dir("XDG_CONFIG_HOME", ".config")
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
-            library_path: env_dir("USERPROFILE").join("DPersonal Library"),
+            library_path: home().join("DPersonal Library"),
             // Default location of standalone vaults before 1.0 (moved into the library on setup).
-            vault_path: env_dir("USERPROFILE").join("DPersonelVault"),
+            vault_path: home().join("DPersonelVault"),
             delete_after_import: true,
             auto_lock_minutes: 10,
             tag_match_all: true,
@@ -68,17 +87,17 @@ impl Config {
     }
 
     pub fn default_path() -> PathBuf {
-        env_dir("APPDATA").join("DPersonal").join("config.json")
+        Self::dir().join("config.json")
     }
 
     /// Folder of config.json (also holds the server certificate).
     pub fn dir() -> PathBuf {
-        env_dir("APPDATA").join("DPersonal")
+        settings_root().join("DPersonal")
     }
 
     /// The app was called DPersonel before 1.0: move its settings folder (config + certificate) once.
     pub fn migrate_legacy() {
-        let (old, new) = (env_dir("APPDATA").join("DPersonel"), Self::dir());
+        let (old, new) = (settings_root().join("DPersonel"), Self::dir());
         if new.exists() || !old.join("config.json").is_file() {
             return;
         }

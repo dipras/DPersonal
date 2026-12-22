@@ -5,13 +5,15 @@ mod archive;
 mod config;
 mod crypto;
 mod fonts;
-#[cfg(windows)]
+#[cfg_attr(not(windows), path = "games_linux.rs")]
 mod games;
+#[cfg(not(windows))]
+mod gl_video;
 mod importer;
 mod index;
-#[cfg(windows)]
+#[cfg_attr(not(windows), path = "install_linux.rs")]
 mod install;
-#[cfg(windows)]
+#[cfg_attr(not(windows), path = "instance_linux.rs")]
 mod instance;
 mod library;
 mod loader;
@@ -46,10 +48,25 @@ fn main() -> eframe::Result<()> {
             return install::run_setup();
         }
     }
+    #[cfg(not(windows))]
+    {
+        let has = |f: &str| std::env::args().skip(1).any(|a| a == f);
+        let res = if has("--uninstall") {
+            Some(install::uninstall())
+        } else {
+            has("--install").then(install::install)
+        };
+        if let Some(res) = res {
+            if let Err(e) = res {
+                eprintln!("{e:#}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+    }
     let stop = std::env::args().skip(1).any(|a| a == "--stop");
 
     // One instance. Another `dpersonal` shows the running window (or stops it with --stop).
-    #[cfg(windows)]
     let Some(instance) = instance::acquire() else {
         instance::signal(stop);
         return Ok(());
@@ -63,7 +80,6 @@ fn main() -> eframe::Result<()> {
     let _ = shared.open_public(); // a broken index shows as the setup screen
     shared::spawn_autolock(shared.clone());
     let (tx, rx) = mpsc::channel::<bool>(); // true = show, false = stop
-    #[cfg(windows)]
     {
         let st = shared.clone();
         instance.listen(move |sig| match sig {
@@ -106,6 +122,7 @@ fn main() -> eframe::Result<()> {
 fn run_window(shared: Arc<Shared>) -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("DPersonal")
+        .with_app_id("dpersonal") // Linux: matches dpersonal.desktop
         .with_inner_size([1280.0, 820.0])
         .with_min_inner_size([720.0, 500.0])
         .with_drag_and_drop(true);

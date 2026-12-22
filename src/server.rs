@@ -171,6 +171,15 @@ pub fn stop() {
     }
 }
 
+/// Write a file only this user can read.
+fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    std::io::Write::write_all(&mut o.open(path)?, data)
+}
+
 /// Self-signed certificate, kept next to config.json.
 fn load_or_create_cert() -> Result<(Vec<u8>, Vec<u8>)> {
     let dir = Config::dir();
@@ -182,7 +191,7 @@ fn load_or_create_cert() -> Result<(Vec<u8>, Vec<u8>)> {
     let (c, k) = (ck.cert.pem().into_bytes(), ck.signing_key.serialize_pem().into_bytes());
     std::fs::create_dir_all(&dir)?;
     std::fs::write(&cp, &c)?;
-    std::fs::write(&kp, &k)?;
+    write_private(&kp, &k)?;
     Ok((c, k))
 }
 

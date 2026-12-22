@@ -1,4 +1,4 @@
-//! UI fonts: Segoe UI (+ Segoe UI Symbol for icons) from Windows, egui defaults and CJK fonts as fallback.
+//! UI fonts: Segoe UI (+ Segoe UI Symbol for icons) on Windows, fontconfig's choice on Linux; egui defaults and CJK fonts as fallback.
 
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
 use std::sync::Arc;
@@ -28,37 +28,56 @@ pub mod icon {
         &[BACK, CLOSE, PREV, NEXT, PLAY, PAUSE, VOLUME, MUTED, FULLSCREEN, CHECK, ALBUM, IMAGE, LOCK, SETTINGS, DELETE, MORE, SEARCH];
 }
 
+#[cfg(windows)]
 fn load(defs: &mut FontDefinitions, name: &str, file: &str) -> bool {
     let dir = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
-    match std::fs::read(dir.join("Fonts").join(file)) {
-        Ok(bytes) => {
-            defs.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
-            true
-        }
-        Err(_) => false,
-    }
+    add(defs, name, &dir.join("Fonts").join(file), 0)
 }
+
+/// Best installed match for a fontconfig pattern.
+#[cfg(not(windows))]
+fn load(defs: &mut FontDefinitions, name: &str, pattern: &str) -> bool {
+    let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{index}", pattern]).output() else { return false };
+    let out = String::from_utf8_lossy(&out.stdout);
+    let Some((file, index)) = out.split_once('\n') else { return false };
+    // The high bits select a named instance of a variable font.
+    let index = index.trim().parse::<u32>().unwrap_or(0) & 0xffff;
+    add(defs, name, std::path::Path::new(file), index)
+}
+
+fn add(defs: &mut FontDefinitions, name: &str, path: &std::path::Path, index: u32) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let mut data = FontData::from_owned(bytes);
+    data.index = index;
+    defs.font_data.insert(name.into(), Arc::new(data));
+    true
+}
+
+#[cfg(windows)]
+const UI: [(&str, &str); 2] = [("ui", "segoeui.ttf"), ("symbols", "seguisym.ttf")];
+#[cfg(windows)]
+const CJK: &[(&str, &str)] = &[("cjk_ja", "YuGothM.ttc"), ("cjk_zh", "msyh.ttc"), ("cjk_ko", "malgun.ttf")];
+#[cfg(not(windows))]
+const UI: [(&str, &str); 2] = [("ui", "sans-serif:fontformat=TrueType"), ("symbols", "sans-serif:charset=1F5C0")];
+// One Noto CJK file usually covers all three languages.
+#[cfg(not(windows))]
+const CJK: &[(&str, &str)] = &[("cjk", "sans-serif:lang=ja"), ("cjk_ko", "sans-serif:lang=ko")];
 
 pub fn definitions() -> FontDefinitions {
     let mut defs = FontDefinitions::default();
-    let mut front = Vec::new();
-    for (name, file) in [("segoe", "segoeui.ttf"), ("segoe_sym", "seguisym.ttf")] {
-        if load(&mut defs, name, file) {
-            front.push(name.to_string());
-        }
-    }
+    let front: Vec<String> = UI.iter().filter(|(name, file)| load(&mut defs, name, file)).map(|(name, _)| name.to_string()).collect();
     let prop = defs.families.entry(FontFamily::Proportional).or_default();
     for (i, f) in front.iter().enumerate() {
         prop.insert(i, f.clone());
     }
-    if front.iter().any(|f| f == "segoe_sym") {
-        defs.families.entry(FontFamily::Monospace).or_default().push("segoe_sym".into());
+    if front.iter().any(|f| f == "symbols") {
+        defs.families.entry(FontFamily::Monospace).or_default().push("symbols".into());
     }
     // Fallbacks for Japanese / Chinese / Korean names.
-    for (name, file) in [("cjk_ja", "YuGothM.ttc"), ("cjk_zh", "msyh.ttc"), ("cjk_ko", "malgun.ttf")] {
+    for (name, file) in CJK {
         if load(&mut defs, name, file) {
             for fam in [FontFamily::Proportional, FontFamily::Monospace] {
-                defs.families.entry(fam).or_default().push(name.into());
+                defs.families.entry(fam).or_default().push(name.to_string());
             }
         }
     }

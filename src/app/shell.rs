@@ -92,7 +92,10 @@ impl App {
         } else {
             Tab::Library
         };
-        let tabs = [(Tab::Library, "Library".to_string()), (Tab::Private, "Private".to_string()), (Tab::Games, "Games".to_string())];
+        let mut tabs = vec![(Tab::Library, "Library".to_string()), (Tab::Private, "Private".to_string())];
+        if cfg!(windows) {
+            tabs.push((Tab::Games, "Games".to_string())); // Windows programs in VeraCrypt containers
+        }
         match segmented(ui, cur, &tabs) {
             Some(Tab::Library) => self.switch_space(false),
             Some(Tab::Private) => {

@@ -166,6 +166,7 @@ impl Session {
 
     // ------------------------------------------------------------ games
 
+    #[cfg_attr(not(windows), allow(dead_code))] // games
     pub fn add_game(&self, game: Game) -> Result<()> {
         self.mutate(|idx| {
             idx.games.push(game);
@@ -191,6 +192,7 @@ impl Session {
         })
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))] // games
     pub fn set_game_letter(&self, id: &str, letter: char) -> Result<()> {
         self.mutate(|idx| {
             if let Some(g) = idx.games.iter_mut().find(|g| g.id == id) {
@@ -201,10 +203,12 @@ impl Session {
     }
 
     /// Drive letters assigned to games other than `except`.
+    #[cfg_attr(not(windows), allow(dead_code))] // games
     pub fn game_letters(&self, except: &str) -> Vec<char> {
         self.index.lock().unwrap().games.iter().filter(|g| g.id != except).filter_map(|g| g.letter).collect()
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))] // games
     pub fn game_played(&self, id: &str) -> Result<()> {
         self.mutate(|idx| {
             if let Some(g) = idx.games.iter_mut().find(|g| g.id == id) {
@@ -356,6 +360,9 @@ impl Shared {
             c.send_viewport_cmd(ViewportCommand::Minimized(false));
             c.send_viewport_cmd(ViewportCommand::Visible(true));
             c.send_viewport_cmd(ViewportCommand::Focus);
+            // Wayland doesn't let apps raise themselves: highlight it in the taskbar.
+            #[cfg(not(windows))]
+            c.send_viewport_cmd(ViewportCommand::RequestUserAttention(eframe::egui::UserAttentionType::Informational));
             c.request_repaint();
         }
     }
