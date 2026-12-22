@@ -6,9 +6,9 @@ The web app is served from the same origin (`/`), so all calls are same-origin `
 ## Two spaces
 - **Library** (public, shared with friends): `/api/...`. Login with the *network password* (set in the desktop Settings).
 - **Private** vault (only the owner): the same endpoints under `/api/p/...` (e.g. `/api/p/library`,
-  `/api/p/media/{id}`, `/api/p/uploads`). Opened on a device with `POST /api/unlock` (the *private password*).
+  `/api/p/media/{id}`, `/api/p/uploads`). Opened on a device with `POST /api/unlock` (the *master password*).
   The UI never mentions it until unlocked: the hidden trigger is 5 taps on the app title within 3 s,
-  which opens a plain "Code" password dialog.
+  which opens a plain "Master password" dialog.
 
 Auth: one HttpOnly cookie `dp_session`, set by `/api/login`. Unlocking private adds to the same cookie's session.
 
@@ -16,7 +16,7 @@ All JSON. Errors: non-2xx status with `{"error": "<code>", "message": "<text>"}`
 - `locked` (401) on any call: not logged in (or the network password changed): show the login screen.
 - `private_locked` (401) on a `/api/p/...` call: private is no longer open on this device (locked on the laptop,
   auto-lock, or `/api/lock`): silently go back to the library (no message that reveals anything).
-- `read_only` (403): edits need private unlocked on this device. The UI should simply hide edit actions
+- `read_only` (403): uploads and edits need private unlocked on this device. The UI should simply hide upload and edit actions
   when `private` is false.
 
 Send `Content-Type: application/json` on POSTs.
@@ -41,9 +41,9 @@ Body `{ "password": "..." }` (network password). Takes ~1 s (Argon2), show a spi
 - 200 `{ "ok": true }`
 
 ## POST /api/unlock
-Needs login. Body `{ "password": "..." }` (private password). ~1 s.
-- 200 `{ "ok": true }`: private open on this device; edits allowed in both spaces.
-- 401 `bad_password` (also when there is no private vault; show only "Wrong code."), 429 `rate_limited`.
+Needs login. Body `{ "password": "..." }` (master password). ~1 s.
+- 200 `{ "ok": true }`: private open on this device; uploads and edits allowed in both spaces.
+- 401 `bad_password` (also when there is no private vault; show only "Wrong master password."), 429 `rate_limited`.
 
 ## POST /api/lock
 Needs login. Leaves private on this device (back to read-only library). 200 `{ "ok": true }`.
@@ -52,7 +52,7 @@ Needs login. Leaves private on this device (back to read-only library). 200 `{ "
 | | Library (`/api`) | Private (`/api/p`) |
 |---|---|---|
 | Browse, stream | logged in | private unlocked |
-| Upload | logged in (friends too) | private unlocked |
+| Upload | private unlocked (`read_only` 403 otherwise) | private unlocked |
 | Albums, move, tags, cover, delete | private unlocked (`read_only` 403 otherwise) | private unlocked |
 ## GET /api/library
 Needs login.
@@ -106,7 +106,7 @@ Tags are normalized by the server (lowercase, no leading `#`, single spaces).
 | `POST /api/items/tags` | `{ "ids": [...], "add": [...], "remove": [...] }` | Only for Unsorted items (album items use album tags). |
 | `POST /api/items/delete` | `{ "ids": [...] }` | Permanent. Confirm in the UI first. |
 
-## Upload (needs login)
+## Upload (needs private unlocked)
 Chunked and resumable while the app keeps running. Chunks are encrypted while staged; after `finish` the
 laptop stores (library: as plain files, private: encrypted), verifies and indexes them (dedup: identical content is skipped).
 Accepted: photos/videos (same extensions as the desktop: jpg jpeg jfif png gif webp bmp avif heic heif tif tiff

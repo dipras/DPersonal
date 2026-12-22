@@ -286,7 +286,7 @@ pub struct Shared {
     pub config_path: PathBuf,
     /// Public library: open whenever it exists (not encrypted).
     public: RwLock<Option<Arc<Session>>>,
-    /// Private vault, open only after the private password.
+    /// Private vault, open only after the master password.
     private: RwLock<Option<Arc<Session>>>,
     /// The desktop window shows the private vault.
     pub desktop_private: AtomicBool,

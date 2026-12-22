@@ -50,7 +50,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const code: string = body?.error ?? 'http_' + res.status;
     const err = new ApiError(code, body?.message ?? code, res.status);
     if (code === 'locked') authHandler?.(code);
-    else if (code === 'private_locked') privHandler?.();
+    else if (code === 'private_locked' || code === 'read_only') privHandler?.();
     throw err;
   }
   return body as T;

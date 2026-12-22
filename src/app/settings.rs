@@ -24,7 +24,7 @@ impl App {
         if let Some(res) = Self::poll_task(&mut form.task) {
             match res {
                 Ok(()) => {
-                    form.msg = "Password changed.".into();
+                    form.msg = "Master password changed.".into();
                     form.ok = true;
                 }
                 Err(e) => {
@@ -145,11 +145,11 @@ impl App {
 
                 if owner {
                     ui.add_space(10.0);
-                    section_label(ui, "Private password");
-                    password_hint(ui, &mut form.old, "Current password");
-                    password_hint(ui, &mut form.new1, "New password");
-                    password_hint(ui, &mut form.new2, "Confirm new password");
-                    if ui.add_enabled(form.task.is_none(), egui::Button::new("Change password")).clicked() {
+                    section_label(ui, "Master password");
+                    password_hint(ui, &mut form.old, "Current master password");
+                    password_hint(ui, &mut form.new1, "New master password");
+                    password_hint(ui, &mut form.new2, "Confirm new master password");
+                    if ui.add_enabled(form.task.is_none(), egui::Button::new("Change master password")).clicked() {
                         change_pw = true;
                     }
                     status_line(ui, form.task.is_some(), &form.msg, form.ok);

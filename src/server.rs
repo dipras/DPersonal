@@ -1,7 +1,7 @@
 //! Phone access: HTTPS server on the LAN (self-signed cert), JSON API + the web app (web/dist, embedded).
 //!
 //! Auth: the library's network password (set in Settings; no password = server can't start) gives a
-//! `dp_session` cookie; the private password unlocks `/api/p` for that session. Failed attempts are
+//! `dp_session` cookie; the master password unlocks `/api/p` for that session. Failed attempts are
 //! rate limited. Private media is decrypted chunk by chunk and streamed; responses are `no-store`.
 
 use std::collections::{HashMap, VecDeque};
@@ -340,12 +340,22 @@ impl Web {
         self.st.public().ok_or(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "no_library"))
     }
 
-    /// Edits and deletes: only with the private vault unlocked on this device.
+    /// Where an upload goes. Like edits, it needs the master password on this device.
+    fn upload_session(&self, headers: &HeaderMap) -> ApiResult<Arc<Session>> {
+        let sess = self.session(headers)?;
+        self.owner(headers)?;
+        Ok(sess)
+    }
+
+    /// Uploads, edits and deletes: only with the private vault unlocked on this device.
     fn owner(&self, headers: &HeaderMap) -> ApiResult<()> {
         let (_, tok) = self.tok(headers)?;
         match self.private_of(&tok) {
-            Some(_) => Ok(()),
-            None => Err(ApiError::new(StatusCode::FORBIDDEN, "read_only")),
+            Some(_) => {
+                self.st.touch(); // no auto-lock in the middle of a long upload
+                Ok(())
+            }
+            None => Err(ApiError(StatusCode::FORBIDDEN, "read_only", "Enter the master password first.".into())),
         }
     }
 
@@ -420,7 +430,7 @@ async fn logout(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
     no_store(res)
 }
 
-/// Private password → this device may open the private vault (unlocking it if needed).
+/// Master password → this device may open the private vault (unlocking it if needed).
 async fn unlock(State(web): State<Arc<Web>>, headers: HeaderMap, Json(req): Json<LoginReq>) -> ApiResult<Response> {
     let (token, _) = web.tok(&headers)?;
     let password = Zeroizing::new(req.password);
@@ -792,7 +802,7 @@ struct UploadReq {
 }
 
 async fn upload_create(State(web): State<Arc<Web>>, headers: HeaderMap, Json(req): Json<UploadReq>) -> ApiResult<Response> {
-    let sess = web.session(&headers)?;
+    let sess = web.upload_session(&headers)?;
     let album = req.album.filter(|a| sess.index.lock().unwrap().album(a).is_some());
     match web.uploads.create(&sess, &req.name, req.size, req.modified, album) {
         Ok(id) => Ok(no_store(Json(json!({ "id": id, "chunk_size": upload::CHUNK })).into_response())),
@@ -818,7 +828,7 @@ fn find_upload(web: &Web, sess: &Arc<Session>, id: &str) -> ApiResult<Arc<Mutex<
 }
 
 async fn upload_chunk(State(web): State<Arc<Web>>, headers: HeaderMap, Path((id, index)): Path<(String, u64)>, body: Bytes) -> ApiResult<Response> {
-    let sess = web.session(&headers)?;
+    let sess = web.upload_session(&headers)?;
     let up = find_upload(&web, &sess, &id)?;
     let (received, chunks) = tokio::task::spawn_blocking(move || upload::put_chunk(&up, index, &body))
         .await
@@ -828,7 +838,7 @@ async fn upload_chunk(State(web): State<Arc<Web>>, headers: HeaderMap, Path((id,
 }
 
 async fn upload_finish(State(web): State<Arc<Web>>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Response> {
-    let sess = web.session(&headers)?;
+    let sess = web.upload_session(&headers)?;
     let up = find_upload(&web, &sess, &id)?;
     upload::finish(web.st.clone(), up).map_err(|e| ApiError(StatusCode::BAD_REQUEST, "incomplete", format!("{e:#}")))?;
     Ok(no_store((StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response()))
@@ -1054,7 +1064,7 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), json!({"authed": false, "private": false, "library": true}));
         assert_eq!(call(&app, "GET", "/api/library", "", None, None).await.0, StatusCode::UNAUTHORIZED);
 
-        // Library password only; the private password is not a login.
+        // Library password only; the master password is not a login.
         let (s, _, b) = call(&app, "POST", "/api/login", "", Some(json!({"password": "private-pass"})), None).await;
         assert_eq!((s, err_of(&b)), (StatusCode::UNAUTHORIZED, json!("bad_password")));
         let friend = login_cookies(&app).await;
@@ -1086,16 +1096,15 @@ mod tests {
         assert_eq!(h.get(header::CONTENT_RANGE).unwrap().to_str().unwrap(), format!("bytes {}-{}/{}", cs - 10, cs + 9, data.len()));
         assert_eq!(call(&app, "GET", &uri, &friend, None, Some("bytes=999999999-")).await.0, StatusCode::RANGE_NOT_SATISFIABLE);
 
-        // Friends: read + upload, no edits.
+        // Friends: read only.
         let (s, _, b) = call(&app, "POST", "/api/albums", &friend, Some(json!({"name": "Nope"})), None).await;
         assert_eq!((s, err_of(&b)), (StatusCode::FORBIDDEN, json!("read_only")));
         let (s, _, _) = call(&app, "POST", "/api/items/delete", &friend, Some(json!({"ids": [id]})), None).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
-        let pic = b"friend's picture bytes".to_vec();
-        let r = upload(&app, "/api", &friend, "pic.jpg", &pic, None).await;
-        assert_eq!(r["imported"], json!(1), "{r}");
-        let up = public.index.lock().unwrap().items.iter().find(|i| i.name == "pic.jpg").cloned().unwrap();
-        assert_eq!(std::fs::read(public.vault.object_path(&up.id)).unwrap(), pic);
+        let pic = b"some picture bytes".to_vec();
+        let new_upload = json!({"name": "pic.jpg", "size": pic.len(), "modified": 7, "album": null});
+        let (s, _, b) = call(&app, "POST", "/api/uploads", &friend, Some(new_upload.clone()), None).await;
+        assert_eq!((s, err_of(&b)), (StatusCode::FORBIDDEN, json!("read_only")));
         let (s, _, b) = call(&app, "GET", "/api/p/library", &friend, None, None).await;
         assert_eq!((s, err_of(&b)), (StatusCode::UNAUTHORIZED, json!("private_locked")));
         // A forged space header doesn't open private.
@@ -1104,7 +1113,7 @@ mod tests {
         let b = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&b).unwrap()["unsorted"]["videos"], json!(1), "still the public library");
 
-        // Me: private code → private vault on this device only.
+        // Me: master password → private vault on this device only.
         let (s, _, b) = call(&app, "POST", "/api/unlock", &me, Some(json!({"password": "public-pass"})), None).await;
         assert_eq!((s, err_of(&b)), (StatusCode::UNAUTHORIZED, json!("bad_password")));
         unlock(&app, &me).await;
@@ -1116,7 +1125,16 @@ mod tests {
         assert_eq!(call(&app, "GET", "/api/p/library", &friend, None, None).await.0, StatusCode::UNAUTHORIZED);
         let (_, _, b) = call(&app, "GET", "/api/p/library", &me, None, None).await;
         assert_eq!(serde_json::from_slice::<Value>(&b).unwrap()["unsorted"]["videos"], json!(0), "separate vault");
-        // Owner can edit the public library.
+        // Owner can upload to and edit the public library; an upload id is no use to others.
+        let r = upload(&app, "/api", &me, "pic.jpg", &pic, None).await;
+        assert_eq!(r["imported"], json!(1), "{r}");
+        let up = public.index.lock().unwrap().items.iter().find(|i| i.name == "pic.jpg").cloned().unwrap();
+        assert_eq!(std::fs::read(public.vault.object_path(&up.id)).unwrap(), pic);
+        let (_, _, b) = call(&app, "POST", "/api/uploads", &me, Some(new_upload), None).await;
+        let uid = serde_json::from_slice::<Value>(&b).unwrap()["id"].as_str().unwrap().to_string();
+        let (chunk, finish) = (format!("/api/uploads/{uid}/0"), format!("/api/uploads/{uid}/finish"));
+        assert_eq!(put_raw(&app, &chunk, &friend, &pic).await, StatusCode::FORBIDDEN);
+        assert_eq!(call(&app, "POST", &finish, &friend, None, None).await.0, StatusCode::FORBIDDEN);
         assert_eq!(call(&app, "POST", "/api/albums", &me, Some(json!({"name": "Movies"})), None).await.0, StatusCode::OK);
         assert_eq!(call(&app, "POST", "/api/items/tags", &me, Some(json!({"ids": [up.id], "add": ["Fun"], "remove": []})), None).await.0, StatusCode::OK);
         assert_eq!(public.find(&up.id).unwrap().tags, vec!["fun".to_string()]);
@@ -1125,6 +1143,7 @@ mod tests {
         assert_eq!(call(&app, "POST", "/api/lock", &me, None, None).await.0, StatusCode::OK);
         assert_eq!(call(&app, "GET", "/api/p/library", &me, None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(&app, "GET", "/api/library", &me, None, None).await.0, StatusCode::OK);
+        assert_eq!(put_raw(&app, &chunk, &me, &pic).await, StatusCode::FORBIDDEN, "locked: a started upload stops too");
         // Locking the vault on the laptop ends private everywhere.
         unlock(&app, &me).await;
         st.lock();

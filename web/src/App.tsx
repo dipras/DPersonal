@@ -40,9 +40,8 @@ export default function App() {
   useEffect(() => {
     setAuthErrorHandler(() => setPhase('login'));
     setPrivateLockedHandler(() => {
-      if (getSpace() !== 'private') return;
       setPriv(false);
-      enterRef.current('library');
+      if (getSpace() === 'private') enterRef.current('library');
     });
     history.replaceState(HOME, '');
     void checkStatus();
@@ -94,19 +93,19 @@ export default function App() {
     if (privRef.current) { enterSpace('private'); return; }
     openModal((c) => (
       <PromptDialog
-        title="Code"
+        title="Master password"
         label="OK"
         password
         onClose={c.close}
-        onSubmit={async (code) => {
+        onSubmit={async (password) => {
           try {
-            await api.unlock(code);
+            await api.unlock(password);
             setPriv(true);
             enterSpace('private');
           } catch (e) {
             if (e instanceof ApiError && e.code === 'rate_limited') toast(e.message);
             else if (e instanceof ApiError && e.code === 'locked') { /* login screen shows */ }
-            else toast('Wrong code.');
+            else toast('Wrong master password.');
           }
         }}
       />
@@ -171,10 +170,9 @@ export default function App() {
           registerNames={(lib: Library) => { for (const a of lib.albums) names.current.set(a.id, a.name); }}
         />
       )}
-      {nav.viewer === null && (
+      {priv && nav.viewer === null && (
         <UploadFab
           album={dest}
-          readOnly={!priv}
           onAlbumCreated={(id, name) => { names.current.set(id, name); openAlbum(id); }}
         />
       )}

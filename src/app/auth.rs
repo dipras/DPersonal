@@ -110,7 +110,7 @@ impl App {
         let busy = p.task.is_some();
         let (mut submit, mut close) = (false, false);
         modal(ctx, "private_prompt", 320.0, |ui| {
-            ui.label(RichText::new("Code").size(16.0).strong());
+            ui.label(RichText::new("Master password").size(16.0).strong());
             ui.add_space(4.0);
             let r = password_field(ui, &mut p.pw1);
             if !busy && p.pw1.is_empty() && !p.create {
@@ -186,8 +186,8 @@ impl App {
                 }
             };
             pw.zeroize();
-            // Same message as any wrong code.
-            let _ = tx.send(res.map_err(|_| "Wrong code.".to_string()));
+            // Same message as any wrong password.
+            let _ = tx.send(res.map_err(|_| "Wrong master password.".to_string()));
             st.notify();
         });
     }

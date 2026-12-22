@@ -6,8 +6,8 @@ import * as up from './uploadQueue';
 
 const ACCEPT = 'image/*,video/*,.zip,.rar,.heic,.heif,.mkv,.avi,.wmv,.flv,.3gp,.ts,.m2ts,.mts,.mpg,.mpeg,.ogv';
 
-/** "+" menu: upload media (into `album`, or Unsorted when null) or create an album. */
-export function UploadFab({ album, readOnly, onAlbumCreated }: { album: string | null; readOnly: boolean; onAlbumCreated: (id: string, name: string) => void }) {
+/** "+" menu: upload media (into `album`, or Unsorted when null) or create an album. Shown only with the master password entered. */
+export function UploadFab({ album, onAlbumCreated }: { album: string | null; onAlbumCreated: (id: string, name: string) => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [menu, setMenu] = useState(false);
 
@@ -54,7 +54,7 @@ export function UploadFab({ album, readOnly, onAlbumCreated }: { album: string |
             Upload media
             <small>{album ? 'Into this album' : 'Into Unsorted'} · ZIP/RAR become albums</small>
           </button>
-          {!readOnly && <button role="menuitem" onClick={newAlbum}>New album</button>}
+          <button role="menuitem" onClick={newAlbum}>New album</button>
         </div>
       )}
       <button className={'fab' + (menu ? ' open' : '')} onClick={() => setMenu(!menu)} aria-label="Add" aria-expanded={menu}><IconPlus /></button>

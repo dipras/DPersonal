@@ -42,7 +42,7 @@ Not on Linux: the Games tab (games already in a vault stay untouched), and drag 
 
 1. First start: create the library (pick a folder). An existing standalone vault can be moved into it.
 2. After that DPersonal opens straight into the library, read-only. No password on this PC.
-3. Click the **DPersonal** title 5 times (within 3 s) → **Code** → private password. The first time this creates the private vault.
+3. Click the **DPersonal** title 5 times (within 3 s) → enter the **Master password**. The first time this sets it and creates the private vault.
 4. With private unlocked: tabs **Library | Private | Games**, editing in both, Settings. **Lock** (padlock) closes private; auto-lock does too.
 
 **Add files** (into the open album), **Import folder**, or drag & drop. A folder becomes an album; its subfolders become albums. A ZIP or RAR becomes one album named after the archive (multi-part RAR: pick `.part1.rar`). Encrypted archives are not supported.
@@ -61,11 +61,10 @@ Needs [VeraCrypt](https://veracrypt.io). **Games → Add game ▾** → from a f
 
 | | Library | Private |
 |---|---|---|
-| Browse, stream | network password | private unlocked on that device |
-| Upload | everyone logged in | private unlocked |
-| Edit, tag, delete | private unlocked on that device | private unlocked |
+| Browse, stream | network password | master password on that device |
+| Upload, edit, tag, delete | master password on that device | master password on that device |
 
-On the phone the same 5-tap trigger on the title opens private for that device only. Changing the network password logs every phone out. Web app source: `web/` (React). Rebuild it with `npm run build` in `web/` before `cargo build`; `web/dist` is embedded in the exe.
+On the phone the same 5-tap trigger on the title asks for the master password and opens uploads, editing and private for that device only. Changing the network password logs every phone out. Web app source: `web/` (React). Rebuild it with `npm run build` in `web/` before `cargo build`; `web/dist` is embedded in the exe.
 
 ## Security
 
@@ -73,7 +72,7 @@ On the phone the same 5-tap trigger on the title opens private for that device o
 - Private vault: Argon2id → wrapped random master key; AES-256-GCM, 1 MB chunks, per-file key, random file names; encrypted index and thumbnails.
 - Private video is streamed to libmpv via `vault://`, decrypted in memory. No temp files.
 - Key in RAM only; auto-lock on idle.
-- The 5-tap trigger only hides the private vault from casual eyes; the web app code is visible to anyone logged in. The private password and the encryption are what protect it.
+- The 5-tap trigger only hides the private vault from casual eyes; the web app code is visible to anyone logged in. The master password and the encryption are what protect it.
 
 Deleting originals on an SSD doesn't guarantee they're unrecoverable.
 
