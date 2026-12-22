@@ -2,6 +2,7 @@
 
 mod app;
 mod archive;
+mod background;
 mod config;
 mod crypto;
 mod fonts;
@@ -109,8 +110,8 @@ fn main() -> eframe::Result<()> {
             break;
         }
         // Background: wait for `dpersonal` (show) or `dpersonal --stop`.
-        match rx.recv() {
-            Ok(true) if !shared.quit.load(Ordering::SeqCst) => continue,
+        match background::wait(&rx) {
+            Some(true) if !shared.quit.load(Ordering::SeqCst) => continue,
             _ => break,
         }
     }
