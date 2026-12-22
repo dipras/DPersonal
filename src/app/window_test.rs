@@ -142,6 +142,11 @@ fn click(ctx: &egui::Context, pos: egui::Pos2) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("inject"), vec![button(false), button(true), egui::Event::PointerMoved(pos)]));
 }
 
+fn key(ctx: &egui::Context, key: Key, modifiers: egui::Modifiers) {
+    let e = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("inject"), vec![e(false), e(true)]));
+}
+
 const SCENES: &[Scene] = &[
     ("setup", |a, _| a.screen = Screen::Setup),
     ("home", |a, _| a.enter_gallery()),
@@ -154,7 +159,16 @@ const SCENES: &[Scene] = &[
         let id = a.albums.iter().find(|x| x.name == "Bali").map(|x| x.id.clone());
         a.open_album(id);
     }),
+    ("search", |_, ctx| key(ctx, Key::F, egui::Modifiers::COMMAND)),
+    ("search-typed", |_, ctx| {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("inject"), vec![egui::Event::Text("IMG_106".into())]));
+    }),
+    ("search-closed", |a, ctx| {
+        assert_eq!(a.query, "IMG_106", "Ctrl+F opened the search and typing went into it");
+        key(ctx, Key::Escape, egui::Modifiers::NONE);
+    }),
     ("importing", |a, _| {
+        assert!(a.query.is_empty() && a.current_album().is_some(), "Esc clears the search and stays on the page");
         *a.shared.progress.lock().unwrap() = Some(importer::Progress {
             total: 24,
             done: 8,

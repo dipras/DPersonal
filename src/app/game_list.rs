@@ -70,8 +70,8 @@ impl App {
                         .response
                         .on_hover_text("Or drop a game folder, ZIP or RAR here");
                     });
-                    let w = ui.available_width().clamp(90.0, 240.0);
-                    search_box(ui, &mut self.game_query, "Search", w);
+                    let find = self.find_pressed(ui.ctx());
+                    fold_field(ui, "search_games", Ico::Search, "Search (Ctrl+F)", &mut self.game_query, "Search", 220.0, find);
                 });
             });
             if !self.game_tags.is_empty() {

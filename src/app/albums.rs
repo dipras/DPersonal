@@ -19,7 +19,7 @@ impl App {
         let now = (self.sort_by, self.sort_desc);
         let label = ORDERS.iter().find(|o| (o.0, o.1) == now).map_or("Sort", |o| o.2);
         let mut picked = None;
-        ui.menu_button(RichText::new(label).color(MUTED), |ui| {
+        let r = egui::menu::menu_custom_button(ui, egui::Button::new("").min_size(vec2(34.0, 30.0)), |ui| {
             ui.set_min_width(150.0);
             for (by, desc, text) in ORDERS {
                 if ui.selectable_label((by, desc) == now, text).clicked() {
@@ -28,8 +28,9 @@ impl App {
                 }
             }
         })
-        .response
-        .on_hover_text("Sort");
+        .response;
+        paint_icon(ui.painter(), Ico::Sort, r.rect.center(), 15.0, ui.style().interact(&r).fg_stroke.color);
+        r.on_hover_text(format!("Sort: {label}"));
         if let Some((by, desc)) = picked.filter(|p| *p != now) {
             self.sort_by = by;
             self.sort_desc = desc;

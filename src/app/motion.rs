@@ -48,6 +48,7 @@ pub(super) enum Ico {
     Search,
     Plus,
     Trash,
+    Sort,
 }
 
 pub(super) fn paint_icon(p: &egui::Painter, ico: Ico, c: egui::Pos2, size: f32, color: Color32) {
@@ -77,6 +78,12 @@ pub(super) fn paint_icon(p: &egui::Painter, ico: Ico, c: egui::Pos2, size: f32, 
             p.add(egui::Shape::line(vec![at(-0.14, -0.26), at(-0.14, -0.42), at(0.14, -0.42), at(0.14, -0.26)], line));
             p.add(egui::Shape::line(vec![at(-0.29, -0.26), at(-0.24, 0.42), at(0.24, 0.42), at(0.29, -0.26)], line));
         }
+        Ico::Sort => {
+            for (i, w) in [0.42, 0.27, 0.12].into_iter().enumerate() {
+                let y = (i as f32 - 1.0) * 0.28 * s;
+                p.line_segment([c + vec2(-0.42 * s, y), c + vec2((2.0 * w - 0.42) * s, y)], line);
+            }
+        }
         Ico::Plus => {
             p.line_segment([c - vec2(0.36 * s, 0.0), c + vec2(0.36 * s, 0.0)], line);
             p.line_segment([c - vec2(0.0, 0.36 * s), c + vec2(0.0, 0.36 * s)], line);
@@ -89,6 +96,57 @@ pub(super) fn ico_button(ui: &mut egui::Ui, ico: Ico, tip: &str) -> egui::Respon
     let r = ui.add(egui::Button::new("").min_size(vec2(34.0, 30.0)));
     paint_icon(ui.painter(), ico, r.rect.center(), 15.0, ui.style().interact(&r).fg_stroke.color);
     r.on_hover_text(tip)
+}
+
+/// A text field that is only an icon until it is used. A click (or `open_now`) unfolds it; it folds
+/// again when left empty, and Esc clears it. None while folded.
+pub(super) fn fold_field(ui: &mut egui::Ui, id: &str, ico: Ico, tip: &str, value: &mut String, hint: &str, width: f32, open_now: bool) -> Option<egui::Response> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Fold {
+        Closed,
+        /// Takes the focus when first drawn.
+        Opening,
+        Open,
+    }
+    const PAD: f32 = 40.0; // icon and margins
+    const ICON: f32 = 34.0;
+    let id = egui::Id::new(("fold", id));
+    let mut state = ui.data(|d| d.get_temp::<Fold>(id)).unwrap_or(Fold::Closed);
+    if open_now {
+        state = Fold::Opening;
+    } else if state == Fold::Closed && !value.is_empty() {
+        state = Fold::Open;
+    }
+    let t = ease(ui.ctx().animate_bool_with_time(id.with("t"), state != Fold::Closed, 0.18));
+    let full = width.min(ui.available_width() - PAD).max(80.0) + PAD;
+    let inner = egui::lerp(ICON..=full, t) - PAD;
+    let mut out = None;
+    if state == Fold::Closed && inner < 20.0 {
+        if ico_button(ui, ico, tip).clicked() {
+            state = Fold::Opening;
+            ui.ctx().request_repaint();
+        }
+    } else {
+        let edit = egui::TextEdit::singleline(value).id(id.with("edit")).hint_text(hint).desired_width(inner.max(1.0));
+        let mut r = ui.add(edit.margin(Margin { left: 30, right: 10, top: 6, bottom: 6 }));
+        paint_icon(ui.painter(), ico, pos2(r.rect.left() - 15.0, r.rect.center().y), 14.0, if r.has_focus() { TEXT } else { MUTED });
+        if state == Fold::Opening {
+            r.request_focus();
+            state = Fold::Open;
+        } else if state == Fold::Open {
+            // Consumed: Esc here must not also leave the page.
+            if r.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) && !value.is_empty() {
+                value.clear();
+                r.mark_changed();
+            }
+            if !r.has_focus() && value.is_empty() {
+                state = Fold::Closed;
+            }
+        }
+        out = Some(r);
+    }
+    ui.data_mut(|d| d.insert_temp(id, state));
+    out
 }
 
 /// "←" whose arrow, not its box, lines up with the page.

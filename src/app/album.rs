@@ -82,31 +82,9 @@ impl App {
                             changed = true;
                         }
                     }
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.tag_input)
-                            .hint_text("+ Add tag")
-                            .desired_width(110.0)
-                            .margin(Margin::symmetric(8, 5)),
-                    );
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        if let Some(t) = normalize_tag(&self.tag_input) {
-                            if !tags.contains(&t) {
-                                tags.push(t);
-                                changed = true;
-                            }
-                        }
-                        self.tag_input.clear();
-                        r.request_focus();
-                    }
-                    if let Some(prefix) = normalize_tag(&self.tag_input) {
-                        let suggestions: Vec<String> = search_tags(self.all_tags.iter().filter(|t| !tags.contains(t)), &prefix).into_iter().take(5).cloned().collect();
-                        for s in suggestions {
-                            if chip(ui, &format!("#{s}")).clicked() {
-                                tags.push(s);
-                                changed = true;
-                                self.tag_input.clear();
-                            }
-                        }
+                    if let Some(t) = tag_input(ui, &self.all_tags, &a.tags, &mut self.tag_input) {
+                        tags.push(t);
+                        changed = true;
                     }
                     if changed {
                         tags_changed = Some(tags);

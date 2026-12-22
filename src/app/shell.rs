@@ -63,10 +63,9 @@ impl App {
                 });
             });
             self.ui_sort(ui);
-            // Search takes what is left, up to a point.
-            let w = ui.available_width().clamp(90.0, 240.0);
+            let find = self.find_pressed(ui.ctx());
             let (text, hint) = if home { (&mut self.album_query, "Search") } else { (&mut self.query, "Search files") };
-            if search_box(ui, text, hint, w).changed() {
+            if fold_field(ui, if home { "search_home" } else { "search_files" }, Ico::Search, "Search (Ctrl+F)", text, hint, 220.0, find).is_some_and(|r| r.changed()) {
                 if home {
                     self.refilter();
                 } else {
@@ -81,6 +80,12 @@ impl App {
             None => {}
         }
         lock
+    }
+
+    /// Ctrl+F, unless something is open over the page.
+    pub(super) fn find_pressed(&self, ctx: &egui::Context) -> bool {
+        let covered = self.dialog.is_some() || self.game_dialog.is_some() || self.settings.is_some() || self.private_prompt.is_some();
+        !covered && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F))
     }
 
     /// Fade for the page content; starts over on every page change.

@@ -19,10 +19,10 @@ pub(super) fn grid_metrics(avail: f32) -> (usize, f32) {
     (cols, ((avail - GRID_GAP * (cols as f32 - 1.0)) / cols as f32).floor())
 }
 
-/// Inline "+ Add tag" field with suggestions. Returns a tag to add.
+/// Add-tag icon that unfolds into a field with suggestions. Returns a tag to add.
 pub(super) fn tag_input(ui: &mut egui::Ui, all_tags: &[String], existing: &[String], input: &mut String) -> Option<String> {
     let mut out = None;
-    let r = ui.add(egui::TextEdit::singleline(input).hint_text("+ Add tag").desired_width(110.0).margin(Margin::symmetric(8, 5)));
+    let r = fold_field(ui, "tag", Ico::Plus, "Add tag", input, "Add tag", 110.0, false)?;
     if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
         out = normalize_tag(input).filter(|t| !existing.contains(t));
         input.clear();
