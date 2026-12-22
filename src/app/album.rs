@@ -13,6 +13,7 @@ impl App {
         let mut lock = false;
         let mut back = false;
         let mut export = false;
+        let mut transfer = false;
         let mut tags_changed: Option<Vec<String>> = None;
         egui::TopBottomPanel::top("album_bar").frame(bar_frame()).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -33,6 +34,10 @@ impl App {
                         }
                         if self.shared.private().is_none() {
                             return;
+                        }
+                        if ui.button(format!("Move album to {}", self.other_name())).clicked() {
+                            transfer = true;
+                            ui.close_menu();
                         }
                         if ui.button("Rename").clicked() {
                             self.dialog = Some(Dialog::Rename { id: a.id.clone(), name: a.name.clone(), err: String::new() });
@@ -115,6 +120,10 @@ impl App {
         }
         if back {
             return self.go_home();
+        }
+        if let (true, Some(a)) = (transfer, &album) {
+            let ids = self.items.iter().filter(|it| it.album.as_ref() == Some(&a.id)).map(|it| it.id.clone()).collect();
+            self.transfer(ctx, Moving { ids, target: MoveTarget::New(a.name.clone()), album: Some(a.id.clone()) });
         }
         if let (true, Some(a)) = (export, &album) {
             self.export_album(a);

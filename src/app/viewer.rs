@@ -325,7 +325,13 @@ impl App {
                         if ui.button("Save as…").on_hover_text("Save a copy as a normal file (Ctrl+S)").clicked() {
                             action = Some(Action::SaveAs);
                         }
-                        if let Some(t) = move_menu(ui, &self.albums, item_album.as_deref(), &mut self.new_album_name) {
+                        if self.shared.private().is_some() {
+                            let label = format!("Move to {}…", self.other_name());
+                            if let Some(t) = move_menu(ui, &label, &self.other_albums, None, true, &mut self.new_album_name) {
+                                action = Some(Action::Transfer(t));
+                            }
+                        }
+                        if let Some(t) = move_menu(ui, "Move to…", &self.albums, item_album.as_deref(), item_album.is_some(), &mut self.new_album_name) {
                             action = Some(Action::Move(t));
                         }
                     });
@@ -410,8 +416,8 @@ impl App {
                 }
             }
         });
-        // An open menu would be hidden behind the video window.
-        let menu_open = ctx.memory(|m| m.any_popup_open());
+        // An open menu or dialog would be hidden behind the video window.
+        let menu_open = ctx.memory(|m| m.any_popup_open()) || self.dialog.is_some();
         if let Some(p) = &mut self.player {
             p.set_rect(if menu_open { None } else { video_rect });
         }
@@ -474,6 +480,11 @@ impl App {
             Some(Action::Move(t)) => {
                 if let Some(id) = self.viewer.as_ref().map(|v| v.item.id.clone()) {
                     self.move_items(ctx, vec![id], t);
+                }
+            }
+            Some(Action::Transfer(target)) => {
+                if let Some(id) = self.viewer.as_ref().map(|v| v.item.id.clone()) {
+                    self.transfer(ctx, Moving { ids: vec![id], target, album: None });
                 }
             }
             Some(Action::SaveAs) => self.save_current_as(),

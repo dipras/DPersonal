@@ -84,10 +84,10 @@ impl Progress {
 }
 
 /// Counts bytes read, for progress.
-struct Counting<R, F> {
-    inner: R,
-    n: u64,
-    on_read: F,
+pub(crate) struct Counting<R, F> {
+    pub inner: R,
+    pub n: u64,
+    pub on_read: F,
 }
 
 impl<R: Read, F: FnMut(u64)> Read for Counting<R, F> {

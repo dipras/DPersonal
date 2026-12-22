@@ -26,6 +26,7 @@ mod server;
 mod shared;
 mod subs;
 mod thumbs;
+mod transfer;
 mod upload;
 mod vault;
 

@@ -75,10 +75,10 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, label: &str, all_tags: &[String], exis
     out
 }
 
-/// "Move to…" menu: other albums, Unsorted, or a new album.
-pub(super) fn move_menu(ui: &mut egui::Ui, albums: &[Album], current: Option<&str>, new_name: &mut String) -> Option<MoveTarget> {
+/// "Move to…" menu: other albums, Unsorted (if `unsorted`), or a new album.
+pub(super) fn move_menu(ui: &mut egui::Ui, label: &str, albums: &[Album], current: Option<&str>, unsorted: bool, new_name: &mut String) -> Option<MoveTarget> {
     let mut out = None;
-    ui.menu_button("Move to…", |ui| {
+    ui.menu_button(label, |ui| {
         ui.set_min_width(230.0);
         let mut sorted: Vec<&Album> = albums.iter().filter(|a| Some(a.id.as_str()) != current).collect();
         sorted.sort_by_key(|a| a.name.to_lowercase());
@@ -90,7 +90,7 @@ pub(super) fn move_menu(ui: &mut egui::Ui, albums: &[Album], current: Option<&st
                 }
             }
         });
-        if current.is_some() && ui.add(egui::Button::new(RichText::new("Unsorted").color(MUTED)).frame(false)).clicked() {
+        if unsorted && ui.add(egui::Button::new(RichText::new("Unsorted").color(MUTED)).frame(false)).clicked() {
             out = Some(MoveTarget::To(None));
             ui.close_menu();
         }

@@ -43,6 +43,7 @@ mod widgets;
 #[cfg(all(test, not(windows)))]
 mod window_test;
 
+use import::BUSY;
 use tag_filter::*;
 use theme::*;
 use widgets::*;
@@ -147,6 +148,7 @@ struct Viewer {
     thumb_requested: bool,
 }
 
+#[derive(Clone)]
 enum MoveTarget {
     To(Option<String>),
     New(String),
@@ -158,6 +160,8 @@ enum Action {
     ToggleFullscreen,
     Delete,
     Move(MoveTarget),
+    /// To the other space (Library / Private).
+    Transfer(MoveTarget),
     SetCover,
     SaveAs,
     Tag(String),
@@ -170,12 +174,23 @@ enum Action {
 enum SelAction {
     Export,
     Move(MoveTarget),
+    Transfer(MoveTarget),
     Delete,
     Tag(String),
     Untag(String),
 }
 
+/// Media to move to the other space.
+struct Moving {
+    ids: Vec<String>,
+    target: MoveTarget,
+    /// The whole album.
+    album: Option<String>,
+}
+
 enum Dialog {
+    /// Private → Library: visible to friends from then on.
+    Publish { moving: Moving, what: String },
     NewAlbum { name: String, err: String },
     Rename { id: String, name: String, err: String },
     DeleteAlbum { id: String, name: String },
@@ -239,6 +254,8 @@ pub struct App {
     items: Vec<Item>,
     albums: Vec<Album>,
     album_ids: HashSet<String>,
+    /// Albums of the other space, while private is unlocked.
+    other_albums: Vec<Album>,
     index_version: u64,
 
     // albums home
@@ -335,6 +352,7 @@ impl App {
             items: Vec::new(),
             albums: Vec::new(),
             album_ids: HashSet::new(),
+            other_albums: Vec::new(),
             index_version: u64::MAX,
             place: Place::Albums,
             cards: Vec::new(),

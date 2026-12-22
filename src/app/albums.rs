@@ -268,7 +268,13 @@ impl App {
                     if ui.button("Export…").on_hover_text("Save copies as normal files").clicked() {
                         out = Some(SelAction::Export);
                     }
-                    if let Some(t) = move_menu(ui, &self.albums, current, &mut self.new_album_name) {
+                    if self.shared.private().is_some() {
+                        let label = format!("Move to {}…", self.other_name());
+                        if let Some(t) = move_menu(ui, &label, &self.other_albums, None, true, &mut self.new_album_name) {
+                            out = Some(SelAction::Transfer(t));
+                        }
+                    }
+                    if let Some(t) = move_menu(ui, "Move to…", &self.albums, current, current.is_some(), &mut self.new_album_name) {
                         out = Some(SelAction::Move(t));
                     }
                     if taggable {
@@ -299,6 +305,7 @@ impl App {
         match action {
             SelAction::Export => self.export_selected(),
             SelAction::Move(t) => self.move_items(ctx, ids, t),
+            SelAction::Transfer(target) => self.transfer(ctx, Moving { ids, target, album: None }),
             SelAction::Delete => {
                 self.delete_sel_armed = None;
                 if self.op(|s| s.delete_items(&ids)) {

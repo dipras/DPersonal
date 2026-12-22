@@ -3,7 +3,7 @@
 use super::*;
 use crate::export::{self, Target};
 
-const BUSY: &str = "Wait for the current import or export to finish.";
+pub(super) const BUSY: &str = "Wait for the current import, export or move to finish.";
 
 impl App {
     // ------------------------------------------------------------ import

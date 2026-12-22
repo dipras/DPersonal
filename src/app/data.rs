@@ -110,6 +110,7 @@ impl App {
         let mut unfinished: Vec<usize> = (0..items.len()).filter(|&i| items[i].resume.is_some()).collect();
         unfinished.sort_by_key(|&i| std::cmp::Reverse(items[i].resume.map(|r| r.at)));
         self.unfinished = unfinished;
+        self.other_albums = self.other_space().map(|s| s.index.lock().unwrap().albums.clone()).unwrap_or_default();
         self.items = items;
         self.albums = albums;
         self.album_ids = ids;
@@ -274,6 +275,53 @@ impl App {
                 false
             }
         }
+    }
+
+    /// The space not shown now: Private from Library and the other way around. None while private is locked.
+    pub(super) fn other_space(&self) -> Option<Arc<Session>> {
+        let private = self.shared.private()?;
+        if self.in_private { self.shared.public() } else { Some(private) }
+    }
+
+    pub(super) fn other_name(&self) -> &'static str {
+        if self.in_private { "Library" } else { "Private" }
+    }
+
+    /// Move to the other space. Asks first when that makes private media visible to friends.
+    pub(super) fn transfer(&mut self, ctx: &egui::Context, moving: Moving) {
+        if !self.in_private {
+            return self.start_transfer(ctx, moving);
+        }
+        let what = match (&moving.album, moving.ids.as_slice()) {
+            (Some(a), ids) => format!("\"{}\" ({} files)", self.albums.iter().find(|x| &x.id == a).map_or("", |x| &x.name), ids.len()),
+            (None, [id]) => self.items.iter().find(|i| &i.id == id).map_or("1 file".into(), |i| format!("\"{}\"", truncate(&i.name, 60))),
+            (None, ids) => format!("{} files", ids.len()),
+        };
+        self.dialog = Some(Dialog::Publish { moving, what });
+    }
+
+    pub(super) fn start_transfer(&mut self, ctx: &egui::Context, moving: Moving) {
+        let (Some(from), Some(to)) = (self.shared.session(), self.other_space()) else { return };
+        if self.shared.importing.swap(true, Ordering::SeqCst) {
+            return self.toast(BUSY);
+        }
+        // Don't keep a file open that is about to go.
+        if self.viewer.as_ref().is_some_and(|v| moving.ids.contains(&v.item.id)) {
+            if self.view.len() > 1 {
+                self.step(1);
+            } else {
+                self.close_viewer(ctx);
+            }
+        }
+        self.selected.clear();
+        self.toast(format!("Moving to {}…", self.other_name()));
+        let dest = match moving.target {
+            MoveTarget::To(a) => importer::Dest::Album(a),
+            MoveTarget::New(name) => importer::Dest::Named(name.trim().to_string()),
+        };
+        let job = crate::transfer::Job { from, to, ids: moving.ids, dest, album: moving.album };
+        let st = self.shared.clone();
+        std::thread::spawn(move || crate::transfer::run(st, job));
     }
 
     pub(super) fn move_items(&mut self, ctx: &egui::Context, ids: Vec<String>, target: MoveTarget) {

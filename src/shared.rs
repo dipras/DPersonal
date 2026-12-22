@@ -13,7 +13,7 @@ use anyhow::{bail, Result};
 use crate::config::Config;
 use crate::crypto::{self, Key};
 use crate::games::Mount;
-use crate::importer::Progress;
+use crate::importer::{Dest, Progress};
 use crate::index::{Game, Index, Item, Kind, Resume, Sub};
 use crate::object;
 use crate::subs;
@@ -114,6 +114,43 @@ impl Session {
         })?;
         let _ = fs::remove_file(self.vault.object_path(sub_id));
         Ok(())
+    }
+
+    /// Add an item whose objects are already stored. On failure the index is as before.
+    pub fn add_item(&self, mut item: Item, dest: &Dest) -> Result<()> {
+        let id = item.id.clone();
+        {
+            let mut idx = self.index.lock().unwrap();
+            item.album = match dest {
+                Dest::Album(a) => a.clone().filter(|a| idx.album(a).is_some()),
+                Dest::Named(n) => Some(idx.ensure_album(n)),
+            };
+            // Inside an album, media uses the album's tags.
+            if item.album.is_some() {
+                item.tags.clear();
+            }
+            idx.items.push(item);
+        }
+        let res = self.save_index();
+        if res.is_err() {
+            self.index.lock().unwrap().items.retain(|it| it.id != id);
+        }
+        res
+    }
+
+    /// Album `name` (created if missing) gets these tags too, and the cover if it has none.
+    pub fn merge_album(&self, name: &str, tags: &[String], cover: Option<String>) -> Result<()> {
+        self.mutate(|idx| {
+            let id = idx.ensure_album(name);
+            let a = idx.album_mut(&id).ok_or_else(|| anyhow::anyhow!("album not found"))?;
+            for t in tags {
+                if !a.tags.contains(t) {
+                    a.tags.push(t.clone());
+                }
+            }
+            a.cover = a.cover.take().or(cover);
+            Ok(())
+        })
     }
 
     /// Remember where a video was left. Saves only if there is something to change.
