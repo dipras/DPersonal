@@ -1,10 +1,9 @@
 name: Build
 
+# Runs only for version tags (v1.0.1, …) and creates the release. Manual runs: Actions → Build → Run workflow.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
