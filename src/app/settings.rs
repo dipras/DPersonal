@@ -279,25 +279,50 @@ impl App {
 impl App {
     fn change_library(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
         let res = crate::transfer::find(&self.shared, dir).and_then(|f| {
+            // No library there yet: offer to make one.
+            let create = match &f.library {
+                Some(lib) if !lib.exists() => {
+                    let answer = rfd::MessageDialog::new()
+                        .set_title("DPersonal")
+                        .set_level(rfd::MessageLevel::Info)
+                        .set_description(format!("No library in this folder.\n\nCreate a new library at\n{}?", f.root.display()))
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show();
+                    if answer != rfd::MessageDialogResult::Yes {
+                        return Ok(None);
+                    }
+                    true
+                }
+                _ => false,
+            };
             // Not while something is being written to the current one.
             if self.shared.importing.swap(true, Ordering::SeqCst) {
                 anyhow::bail!("{BUSY}");
             }
             self.close_viewer(ctx);
-            let res = crate::library::switch(&self.shared, &f.root);
+            let res = if create {
+                crate::library::create_and_switch(&self.shared, &f.root)
+            } else {
+                crate::library::switch(&self.shared, &f.root)
+            };
             self.shared.importing.store(false, Ordering::SeqCst);
-            res
+            res.map(|_| Some(create))
         });
-        if let Err(e) = res {
-            if let Some(form) = &mut self.settings {
-                form.msg = format!("{e:#}");
-                form.ok = false;
+        let created = match res {
+            Ok(Some(c)) => c,
+            Ok(None) => return, // declined
+            Err(e) => {
+                if let Some(form) = &mut self.settings {
+                    form.msg = format!("{e:#}");
+                    form.ok = false;
+                }
+                return;
             }
-            return;
-        }
+        };
         self.settings = None;
         self.lock_now(ctx, "");
-        self.toast(format!("Opened {}", self.shared.library().root.display()));
+        let root = self.shared.library().root.display().to_string();
+        self.toast(if created { format!("New library at {root}") } else { format!("Opened {root}") });
         if self.shared.config.lock().unwrap().server_enabled {
             let _ = crate::server::start(&self.shared); // no network password there yet: the error shows in Settings
         }
