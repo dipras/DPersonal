@@ -45,6 +45,15 @@ pub fn matches(video: &str, sub: &str) -> bool {
     suffix(video, sub).is_some()
 }
 
+/// Name for subtitle `sub` of `video` when the video is saved as `stem`: "Film.en.srt" → "Film (2).en.srt".
+pub fn name_for(video: &str, sub: &str, stem: &str) -> String {
+    let (base, ext) = sub.rsplit_once('.').unwrap_or((sub, "srt"));
+    match suffix(video, sub) {
+        Some(rest) => format!("{stem}{rest}.{ext}"),
+        None => format!("{stem}.{base}.{ext}"),
+    }
+}
+
 fn language(code: &str) -> Option<&'static str> {
     Some(match code.split('-').next()?.to_ascii_lowercase().as_str() {
         "id" | "ind" | "in" => "Indonesian",

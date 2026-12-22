@@ -12,6 +12,7 @@ impl App {
 
         let mut lock = false;
         let mut back = false;
+        let mut export = false;
         let mut tags_changed: Option<Vec<String>> = None;
         egui::TopBottomPanel::top("album_bar").frame(bar_frame()).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -23,9 +24,16 @@ impl App {
                 }
                 ui.label(RichText::new("/").color(MUTED));
                 ui.label(RichText::new(&title).size(19.0).strong());
-                if let Some(a) = album.as_ref().filter(|_| self.shared.private().is_some()) {
+                if let Some(a) = &album {
                     ui.menu_button(RichText::new(icon::MORE).size(16.0), |ui| {
                         ui.set_min_width(150.0);
+                        if ui.button("Export album…").on_hover_text("Save copies as normal files").clicked() {
+                            export = true;
+                            ui.close_menu();
+                        }
+                        if self.shared.private().is_none() {
+                            return;
+                        }
                         if ui.button("Rename").clicked() {
                             self.dialog = Some(Dialog::Rename { id: a.id.clone(), name: a.name.clone(), err: String::new() });
                             ui.close_menu();
@@ -107,6 +115,9 @@ impl App {
         }
         if back {
             return self.go_home();
+        }
+        if let (true, Some(a)) = (export, &album) {
+            self.export_album(a);
         }
         if let (Some(tags), Some(a)) = (tags_changed, &album) {
             let id = a.id.clone();

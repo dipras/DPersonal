@@ -5,6 +5,7 @@ mod archive;
 mod background;
 mod config;
 mod crypto;
+mod export;
 mod fonts;
 #[cfg_attr(not(windows), path = "games_linux.rs")]
 mod games;

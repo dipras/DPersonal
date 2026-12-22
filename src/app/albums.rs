@@ -199,6 +199,9 @@ impl App {
                             self.delete_sel_armed = Some(Instant::now());
                         }
                     }
+                    if ui.button("Export…").on_hover_text("Save copies as normal files").clicked() {
+                        out = Some(SelAction::Export);
+                    }
                     if let Some(t) = move_menu(ui, &self.albums, current, &mut self.new_album_name) {
                         out = Some(SelAction::Move(t));
                     }
@@ -228,6 +231,7 @@ impl App {
         let ids: Vec<String> = self.selected.iter().cloned().collect();
         let n = ids.len();
         match action {
+            SelAction::Export => self.export_selected(),
             SelAction::Move(t) => self.move_items(ctx, ids, t),
             SelAction::Delete => {
                 self.delete_sel_armed = None;

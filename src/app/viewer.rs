@@ -288,6 +288,9 @@ impl App {
                         if item_album.is_some() && ui.button("Set as cover").clicked() {
                             action = Some(Action::SetCover);
                         }
+                        if ui.button("Save as…").on_hover_text("Save a copy as a normal file (Ctrl+S)").clicked() {
+                            action = Some(Action::SaveAs);
+                        }
                         if let Some(t) = move_menu(ui, &self.albums, item_album.as_deref(), &mut self.new_album_name) {
                             action = Some(Action::Move(t));
                         }
@@ -395,6 +398,8 @@ impl App {
                     action = Some(Action::Step(1));
                 } else if i.key_pressed(Key::F) || i.key_pressed(Key::F11) {
                     action = Some(Action::ToggleFullscreen);
+                } else if i.modifiers.command && i.key_pressed(Key::S) {
+                    action = Some(Action::SaveAs);
                 } else if i.key_pressed(Key::Delete) {
                     action = Some(Action::Delete);
                 } else if let Some(p) = player {
@@ -437,6 +442,7 @@ impl App {
                     self.move_items(ctx, vec![id], t);
                 }
             }
+            Some(Action::SaveAs) => self.save_current_as(),
             Some(Action::AddSub) => {
                 if let Some(files) = rfd::FileDialog::new().set_title("Subtitles").add_filter("Subtitles", subs::EXTENSIONS).pick_files() {
                     self.add_subs(&files);

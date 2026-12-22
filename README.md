@@ -47,6 +47,8 @@ Not on Linux: the Games tab (games already in a vault stay untouched), and drag 
 
 **Add files** (into the open album), **Import folder**, or drag & drop. A folder becomes an album; its subfolders become albums. A ZIP or RAR becomes one album named after the archive (multi-part RAR: pick `.part1.rar`). Encrypted archives are not supported.
 
+**Export**: **Save as…** in the viewer (`Ctrl+S`), **Export…** for selected media, or **⋯ → Export album…**. It saves copies as normal files (from private too, so those copies are not encrypted), with their subtitle files, and checks them against the stored checksum. Existing files are never overwritten, except the one you pick in Save as.
+
 ## Tags
 
 **Tags ▾** lists every tag, most used first, with the number of results each would leave. Type to search, click for "has", **Exclude** (or right-click) for "not"; with two or more, choose All or Any. Picked tags stay in the bar, click one to remove it. Typing a tag in the search box offers it as a filter too. Games have their own tags with the same filter.

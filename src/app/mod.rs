@@ -159,6 +159,7 @@ enum Action {
     Delete,
     Move(MoveTarget),
     SetCover,
+    SaveAs,
     Tag(String),
     Untag(String),
     AddSub,
@@ -167,6 +168,7 @@ enum Action {
 }
 
 enum SelAction {
+    Export,
     Move(MoveTarget),
     Delete,
     Tag(String),

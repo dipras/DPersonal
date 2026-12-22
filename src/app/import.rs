@@ -1,6 +1,9 @@
-//! Import: pickers and drag & drop.
+//! Import and export: pickers and drag & drop.
 
 use super::*;
+use crate::export::{self, Target};
+
+const BUSY: &str = "Wait for the current import or export to finish.";
 
 impl App {
     // ------------------------------------------------------------ import
@@ -18,7 +21,7 @@ impl App {
             return;
         }
         if self.shared.importing.swap(true, Ordering::SeqCst) {
-            return self.toast("Import already running.");
+            return self.toast(BUSY);
         }
         *self.shared.progress.lock().unwrap() = Some(importer::Progress::default());
         let (st, target) = (self.shared.clone(), self.import_target());
@@ -40,6 +43,45 @@ impl App {
     pub(super) fn pick_folder(&mut self) {
         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
             self.start_import(vec![dir]);
+        }
+    }
+
+    fn start_export(&mut self, items: Vec<Item>, target: Target) {
+        let Some(sess) = self.shared.session() else { return };
+        if self.shared.importing.swap(true, Ordering::SeqCst) {
+            return self.toast(BUSY);
+        }
+        let st = self.shared.clone();
+        std::thread::spawn(move || export::run(st, sess, items, target));
+    }
+
+    /// Save the viewed item as a normal file.
+    pub(super) fn save_current_as(&mut self) {
+        let Some(item) = self.viewer.as_ref().map(|v| v.item.clone()) else { return };
+        if let Some(path) = rfd::FileDialog::new().set_title("Save as").set_file_name(export::safe_name(&item.name)).save_file() {
+            self.toast("Saving…");
+            self.start_export(vec![item], Target::File(path));
+        }
+    }
+
+    pub(super) fn export_selected(&mut self) {
+        let items: Vec<Item> = self.view.iter().map(|&i| &self.items[i]).filter(|it| self.selected.contains(&it.id)).cloned().collect();
+        if items.is_empty() {
+            return;
+        }
+        if let Some(dir) = rfd::FileDialog::new().set_title("Export to folder").pick_folder() {
+            self.start_export(items, Target::Folder(dir));
+        }
+    }
+
+    /// The whole album, into a new folder with its name.
+    pub(super) fn export_album(&mut self, album: &Album) {
+        let items: Vec<Item> = self.items.iter().filter(|it| it.album.as_ref() == Some(&album.id)).cloned().collect();
+        if items.is_empty() {
+            return self.toast("This album is empty.");
+        }
+        if let Some(dir) = rfd::FileDialog::new().set_title(format!("Export \"{}\" to", album.name)).pick_folder() {
+            self.start_export(items, Target::NewFolder(dir, album.name.clone()));
         }
     }
 
