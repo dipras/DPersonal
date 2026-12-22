@@ -4,7 +4,7 @@ Served by the desktop app over HTTPS (self-signed cert) at `https://<laptop-ip>:
 The web app is served from the same origin (`/`), so all calls are same-origin `fetch` with cookies.
 
 ## Two spaces
-- **Library** (public, shared with friends): `/api/...`. Login with the *library password*.
+- **Library** (public, shared with friends): `/api/...`. Login with the *network password* (set in the desktop Settings).
 - **Private** vault (only the owner): the same endpoints under `/api/p/...` (e.g. `/api/p/library`,
   `/api/p/media/{id}`, `/api/p/uploads`). Opened on a device with `POST /api/unlock` (the *private password*).
   The UI never mentions it until unlocked: the hidden trigger is 5 taps on the app title within 3 s,
@@ -13,7 +13,7 @@ The web app is served from the same origin (`/`), so all calls are same-origin `
 Auth: one HttpOnly cookie `dp_session`, set by `/api/login`. Unlocking private adds to the same cookie's session.
 
 All JSON. Errors: non-2xx status with `{"error": "<code>", "message": "<text>"}`.
-- `locked` (401) on any call: not logged in (or the library password changed): show the login screen.
+- `locked` (401) on any call: not logged in (or the network password changed): show the login screen.
 - `private_locked` (401) on a `/api/p/...` call: private is no longer open on this device (locked on the laptop,
   auto-lock, or `/api/lock`): silently go back to the library (no message that reveals anything).
 - `read_only` (403): edits need private unlocked on this device. The UI should simply hide edit actions
@@ -31,9 +31,10 @@ Always allowed.
 - `library`: a library exists on the laptop (false = set it up on the laptop first).
 
 ## POST /api/login
-Body `{ "password": "..." }` (library password). Takes ~1 s (Argon2), show a spinner.
+Body `{ "password": "..." }` (network password). Takes ~1 s (Argon2), show a spinner.
 - 200 `{ "ok": true }` (sets `dp_session`)
 - 401 `{ "error": "bad_password" }`
+- 503 `no_password`: no network password set on the laptop (show `message`)
 - 429 `{ "error": "rate_limited", "message": "Too many attempts. Wait a minute." }`
 
 ## POST /api/logout

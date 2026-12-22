@@ -1,8 +1,8 @@
 //! Phone access: HTTPS server on the LAN (self-signed cert), JSON API + the web app (web/dist, embedded).
 //!
-//! Auth: the vault password; a login cookie (`dp_session`) is valid while the vault stays unlocked.
-//! Failed logins are rate limited. Media is decrypted chunk by chunk and
-//! streamed; nothing is written to disk and responses are `no-store`.
+//! Auth: the library's network password (set in Settings; no password = server can't start) gives a
+//! `dp_session` cookie; the private password unlocks `/api/p` for that session. Failed attempts are
+//! rate limited. Private media is decrypted chunk by chunk and streamed; responses are `no-store`.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{SocketAddr, TcpListener, UdpSocket};
@@ -74,6 +74,9 @@ pub fn start(st: &Arc<Shared>) -> Result<()> {
 }
 
 fn start_inner(st: &Arc<Shared>, port: u16) -> Result<()> {
+    if !st.library().has_password() {
+        anyhow::bail!("Set a network password first.");
+    }
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let (cert, key) = load_or_create_cert()?;
@@ -380,6 +383,9 @@ async fn login(State(web): State<Arc<Web>>, Json(req): Json<LoginReq>) -> ApiRes
         return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "no_library"));
     }
     let lib = web.st.library();
+    if !lib.has_password() {
+        return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "no_password", "Network access isn't set up on the laptop.".into()));
+    }
     let ok = tokio::task::spawn_blocking(move || lib.verify(&password).is_ok()).await.map_err(ApiError::internal)?;
     if !ok {
         return Err(web.failed());
@@ -891,7 +897,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dpv-{tag}-{}", crypto::random_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let st = Arc::new(Shared::for_test(&dir));
-        crate::library::setup(&st, &dir.join("lib"), "public-pass", false).unwrap();
+        crate::library::setup(&st, &dir.join("lib"), false).unwrap();
+        st.library().set_password("public-pass").unwrap();
         st.vault().create("private-pass").unwrap();
         let app = router(st.clone());
         (dir, st, app)

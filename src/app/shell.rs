@@ -32,15 +32,13 @@ impl App {
         let mut lock = false;
         let owner = self.shared.private().is_some();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if owner {
-                if icon_button(ui, icon::LOCK, "Lock private").clicked() {
-                    lock = true;
-                }
-                if icon_button(ui, icon::SETTINGS, "Settings").clicked() {
-                    self.open_settings();
-                }
-                ui.add_space(6.0);
+            if owner && icon_button(ui, icon::LOCK, "Lock private").clicked() {
+                lock = true;
             }
+            if icon_button(ui, icon::SETTINGS, "Settings").clicked() {
+                self.open_settings();
+            }
+            ui.add_space(6.0);
             let importing = self.shared.importing.load(Ordering::SeqCst);
             if ui.add_enabled(!importing, primary("Add files")).on_hover_text("Media, ZIP or RAR. Or drop them here.").clicked() {
                 self.pick_files();
@@ -62,7 +60,12 @@ impl App {
             auto_lock: c.auto_lock_minutes,
             delete_after: c.delete_after_import,
             port: c.server_port,
-            public_pw: true,
+            has_net_pw: self.shared.library().has_password(),
+            net1: String::new(),
+            net2: String::new(),
+            net_msg: String::new(),
+            net_ok: false,
+            net_task: None,
             old: String::new(),
             new1: String::new(),
             new2: String::new(),

@@ -39,9 +39,12 @@ struct LibraryMeta {
     format: String,
     version: u32,
     created: u64,
-    kdf: KdfParams,
+    /// Network password (phones and friends). None: network access isn't set up.
+    #[serde(default)]
+    kdf: Option<KdfParams>,
     /// SHA-256 of the Argon2id output.
-    check: String,
+    #[serde(default)]
+    check: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -87,7 +90,7 @@ impl Vault {
         }
         fs::create_dir_all(self.objects_dir()).context("can't create vault folder")?;
         if self.plain {
-            self.write_library_meta(password, now())?;
+            self.write_library_meta((!password.is_empty()).then_some(password), now())?;
             let index = Index::new();
             self.save_index(&[0; 32], &index)?;
             return Ok((Zeroizing::new([0; 32]), index));
@@ -127,12 +130,12 @@ impl Vault {
     /// Check a password without loading the index.
     pub fn verify(&self, password: &str) -> Result<()> {
         if self.plain {
-            let raw = fs::read(self.meta_path()).context("library.json not found")?;
-            let meta: LibraryMeta = serde_json::from_slice(&raw).context("library.json is corrupt")?;
-            let kek = crypto::derive_kek(password, &meta.kdf)?;
+            let meta = self.read_library_meta()?;
+            let (Some(kdf), Some(check)) = (&meta.kdf, &meta.check) else { bail!("No network password set") };
+            let kek = crypto::derive_kek(password, kdf)?;
             let got = hex::encode(Sha256::digest(&kek[..]));
             // Compare hashes (no early exit on the secret itself).
-            return if got.as_bytes().iter().zip(meta.check.as_bytes()).fold(got.len() ^ meta.check.len(), |a, (x, y)| a | (x ^ y) as usize) == 0 {
+            return if got.as_bytes().iter().zip(check.as_bytes()).fold(got.len() ^ check.len(), |a, (x, y)| a | (x ^ y) as usize) == 0 {
                 Ok(())
             } else {
                 Err(anyhow!("Wrong password"))
@@ -141,17 +144,42 @@ impl Vault {
         self.read_master(password).map(|_| ())
     }
 
-    fn write_library_meta(&self, password: &str, created: u64) -> Result<()> {
-        let kdf = KdfParams::new_default();
-        let kek = crypto::derive_kek(password, &kdf)?;
-        let meta = LibraryMeta { format: "dpl".into(), version: 1, created, kdf, check: hex::encode(Sha256::digest(&kek[..])) };
+    fn read_library_meta(&self) -> Result<LibraryMeta> {
+        let raw = fs::read(self.meta_path()).context("library.json not found")?;
+        serde_json::from_slice(&raw).context("library.json is corrupt")
+    }
+
+    /// Library: a network password is set.
+    pub fn has_password(&self) -> bool {
+        self.read_library_meta().is_ok_and(|m| m.check.is_some())
+    }
+
+    /// Library: set or replace the network password (the desktop needs none).
+    pub fn set_password(&self, password: &str) -> Result<()> {
+        if !self.plain {
+            bail!("not a library");
+        }
+        let created = self.read_library_meta().map(|m| m.created).unwrap_or_else(|_| now());
+        self.write_library_meta(Some(password), created)
+    }
+
+    fn write_library_meta(&self, password: Option<&str>, created: u64) -> Result<()> {
+        let (kdf, check) = match password {
+            Some(p) => {
+                let kdf = KdfParams::new_default();
+                let kek = crypto::derive_kek(p, &kdf)?;
+                (Some(kdf), Some(hex::encode(Sha256::digest(&kek[..]))))
+            }
+            None => (None, None),
+        };
+        let meta = LibraryMeta { format: "dpl".into(), version: 1, created, kdf, check };
         write_atomic(&self.meta_path(), &serde_json::to_vec_pretty(&meta)?)
     }
 
     pub fn change_password(&self, old: &str, new: &str) -> Result<()> {
         if self.plain {
             self.verify(old)?;
-            return self.write_library_meta(new, now());
+            return self.set_password(new);
         }
         let master = self.read_master(old)?;
         let created = self.read_meta()?.created;

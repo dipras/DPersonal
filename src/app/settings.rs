@@ -6,7 +6,21 @@ impl App {
     // ------------------------------------------------------------ settings
 
     pub(super) fn ui_settings(&mut self, ctx: &egui::Context) {
+        let owner = self.shared.private().is_some();
         let Some(form) = &mut self.settings else { return };
+        if let Some(res) = Self::poll_task(&mut form.net_task) {
+            match res {
+                Ok(()) => {
+                    form.net_msg = "Network password set.".into();
+                    form.net_ok = true;
+                    form.has_net_pw = true;
+                }
+                Err(e) => {
+                    form.net_msg = e;
+                    form.net_ok = false;
+                }
+            }
+        }
         if let Some(res) = Self::poll_task(&mut form.task) {
             match res {
                 Ok(()) => {
@@ -22,6 +36,7 @@ impl App {
         let mut open = true;
         let mut save = false;
         let mut change_pw = false;
+        let mut set_net_pw = false;
         let mut toggle_server: Option<bool> = None;
         let mut apply_port = false;
         let (server_on, cur_port) = {
@@ -46,13 +61,15 @@ impl App {
                 egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(ctx.screen_rect().height() - 140.0).show(ui, |ui| {
                 section_label(ui, "General");
                 egui::Grid::new("settings_grid").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                    ui.label("Auto-lock");
-                    egui::ComboBox::from_id_salt("autolock").selected_text(autolock_label(form.auto_lock)).show_ui(ui, |ui| {
-                        for m in [0, 2, 5, 10, 30, 60] {
-                            ui.selectable_value(&mut form.auto_lock, m, autolock_label(m));
-                        }
-                    });
-                    ui.end_row();
+                    if owner {
+                        ui.label("Auto-lock");
+                        egui::ComboBox::from_id_salt("autolock").selected_text(autolock_label(form.auto_lock)).show_ui(ui, |ui| {
+                            for m in [0, 2, 5, 10, 30, 60] {
+                                ui.selectable_value(&mut form.auto_lock, m, autolock_label(m));
+                            }
+                        });
+                        ui.end_row();
+                    }
                     ui.label("After import");
                     ui.checkbox(&mut form.delete_after, "Delete originals");
                     ui.end_row();
@@ -68,8 +85,12 @@ impl App {
                 ui.add_space(10.0);
                 section_label(ui, "Phone access");
                 let mut on = server_on;
-                if ui.checkbox(&mut on, "Allow phone access on this network").changed() {
+                let allow = ui.add_enabled(form.has_net_pw || server_on, egui::Checkbox::new(&mut on, "Allow phone access on this network"));
+                if allow.changed() {
                     toggle_server = Some(on);
+                }
+                if !form.has_net_pw {
+                    ui.label(RichText::new("Set a network password first.").color(MUTED).small());
                 }
                 ui.horizontal(|ui| {
                     ui.label("Port");
@@ -103,25 +124,33 @@ impl App {
                     ui.horizontal(|ui| {
                         qr(ui, u, 140.0);
                         ui.vertical(|ui| {
-                            ui.label("Scan with the phone, then log in with the library password.");
+                            ui.label("Scan with the phone, then log in with the network password.");
                             ui.label(RichText::new("Same Wi-Fi only. The phone shows a certificate warning once: Advanced → Proceed.").color(MUTED).small());
                         });
                     });
                 }
                 ui.add_space(10.0);
-                section_label(ui, "Change password");
-                let opts = [(true, "Library".to_string()), (false, "Private".to_string())];
-                if let Some(p) = segmented(ui, form.public_pw, &opts) {
-                    form.public_pw = p;
+                section_label(ui, "Network password");
+                ui.label(RichText::new("For phones and friends. Opening DPersonal on this PC needs none.").color(MUTED).small());
+                password_hint(ui, &mut form.net1, if form.has_net_pw { "New network password" } else { "Network password" });
+                password_hint(ui, &mut form.net2, "Confirm");
+                let label = if form.has_net_pw { "Change network password" } else { "Set network password" };
+                if ui.add_enabled(form.net_task.is_none(), egui::Button::new(label)).clicked() {
+                    set_net_pw = true;
                 }
-                ui.add_space(4.0);
-                password_hint(ui, &mut form.old, "Current password");
-                password_hint(ui, &mut form.new1, "New password");
-                password_hint(ui, &mut form.new2, "Confirm new password");
-                if ui.add_enabled(form.task.is_none(), egui::Button::new("Change password")).clicked() {
-                    change_pw = true;
+                status_line(ui, form.net_task.is_some(), &form.net_msg, form.net_ok);
+
+                if owner {
+                    ui.add_space(10.0);
+                    section_label(ui, "Private password");
+                    password_hint(ui, &mut form.old, "Current password");
+                    password_hint(ui, &mut form.new1, "New password");
+                    password_hint(ui, &mut form.new2, "Confirm new password");
+                    if ui.add_enabled(form.task.is_none(), egui::Button::new("Change password")).clicked() {
+                        change_pw = true;
+                    }
+                    status_line(ui, form.task.is_some(), &form.msg, form.ok);
                 }
-                status_line(ui, form.task.is_some(), &form.msg, form.ok);
                 });
             });
         if let Some(on) = toggle_server {
@@ -161,28 +190,49 @@ impl App {
                 }
             }
         }
-        if change_pw {
+        if set_net_pw {
+            if form.net1 != form.net2 {
+                form.net_msg = "Passwords don't match.".into();
+                form.net_ok = false;
+            } else if form.net1.chars().count() < 6 {
+                form.net_msg = "Min. 6 characters.".into();
+                form.net_ok = false;
+            } else {
+                let mut new = std::mem::take(&mut form.net1);
+                form.net2.zeroize();
+                let st = self.shared.clone();
+                let (tx, rx) = mpsc::channel();
+                form.net_task = Some(rx);
+                form.net_msg.clear();
+                std::thread::spawn(move || {
+                    let res = st.library().set_password(&new);
+                    if res.is_ok() {
+                        crate::server::revoke_all(&st); // phones log in again
+                    }
+                    new.zeroize();
+                    let _ = tx.send(res.map_err(|e| format!("{e:#}")));
+                    st.notify();
+                });
+            }
+        }
+        if change_pw && owner {
             if form.new1 != form.new2 {
                 form.msg = "Passwords don't match.".into();
                 form.ok = false;
-            } else if form.new1.chars().count() < if form.public_pw { 6 } else { 8 } {
-                form.msg = format!("Min. {} characters.", if form.public_pw { 6 } else { 8 });
+            } else if form.new1.chars().count() < 8 {
+                form.msg = "Min. 8 characters.".into();
                 form.ok = false;
             } else {
                 let mut old = std::mem::take(&mut form.old);
                 let mut new = std::mem::take(&mut form.new1);
                 form.new2.zeroize();
-                let public = form.public_pw;
-                let vault = if public { self.shared.library() } else { self.shared.vault() };
+                let vault = self.shared.vault();
                 let st = self.shared.clone();
                 let (tx, rx) = mpsc::channel();
                 form.task = Some(rx);
                 form.msg.clear();
                 std::thread::spawn(move || {
                     let res = vault.change_password(&old, &new);
-                    if public && res.is_ok() {
-                        crate::server::revoke_all(&st); // phones log in again
-                    }
                     old.zeroize();
                     new.zeroize();
                     let _ = tx.send(res.map_err(|e| format!("{e:#}")));
@@ -199,6 +249,8 @@ impl App {
                 f.old.zeroize();
                 f.new1.zeroize();
                 f.new2.zeroize();
+                f.net1.zeroize();
+                f.net2.zeroize();
             }
         }
     }

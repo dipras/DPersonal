@@ -287,7 +287,6 @@ pub struct Shared {
     /// The desktop window shows the private vault.
     pub desktop_private: AtomicBool,
     /// The desktop window passed the public login.
-    pub desktop_authed: AtomicBool,
     pub importing: AtomicBool,
     pub progress: Mutex<Option<Progress>>,
     /// Bumped on every index change; the UI reloads when it differs.
@@ -316,7 +315,6 @@ impl Shared {
             public: RwLock::new(None),
             private: RwLock::new(None),
             desktop_private: AtomicBool::new(false),
-            desktop_authed: AtomicBool::new(false),
             importing: AtomicBool::new(false),
             progress: Mutex::new(None),
             index_version: AtomicU64::new(0),

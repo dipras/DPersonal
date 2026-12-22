@@ -45,7 +45,6 @@ use widgets::*;
 #[derive(PartialEq, Clone, Copy)]
 enum Screen {
     Setup,
-    Login,
     Gallery,
 }
 
@@ -178,8 +177,13 @@ struct SettingsForm {
     auto_lock: u32,
     delete_after: bool,
     port: u16,
-    /// Change the library (public) password instead of the private one.
-    public_pw: bool,
+    /// The library has a network password.
+    has_net_pw: bool,
+    net1: String,
+    net2: String,
+    net_msg: String,
+    net_ok: bool,
+    net_task: Option<Task>,
     old: String,
     new1: String,
     new2: String,
@@ -204,8 +208,6 @@ pub struct App {
 
     // setup / unlock
     path: String,
-    pw1: String,
-    pw2: String,
     msg: String,
     msg_ok: bool,
     task: Option<Task>,
@@ -286,7 +288,8 @@ impl App {
         shared.set_ctx(cc.egui_ctx.clone());
 
         let lib = shared.library();
-        let screen = if lib.exists() { Screen::Login } else { Screen::Setup };
+        // No desktop login: the library opens directly (its password is only for network access).
+        let screen = if lib.exists() && shared.public().is_some() { Screen::Gallery } else { Screen::Setup };
         shared.desktop_private.store(false, Ordering::SeqCst);
         let max_texture = cc.egui_ctx.input(|i| i.max_texture_side).min(8192) as u32;
         let (match_all, game_match_all) = {
@@ -295,7 +298,7 @@ impl App {
         };
         let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 6);
 
-        Self {
+        let mut app = Self {
             loader: Loader::new(shared.clone(), workers),
             path: lib.root.display().to_string(),
             shared,
@@ -303,8 +306,6 @@ impl App {
             hwnd: None,
             closing: None,
             close_ready: false,
-            pw1: String::new(),
-            pw2: String::new(),
             msg: String::new(),
             msg_ok: false,
             task: None,
@@ -359,7 +360,11 @@ impl App {
             dialog: None,
             settings: None,
             toast: None,
+        };
+        if app.screen == Screen::Gallery {
+            app.enter_gallery();
         }
+        app
     }
 
     fn set_msg(&mut self, text: impl Into<String>, ok: bool) {
@@ -482,7 +487,6 @@ impl eframe::App for App {
 
         match self.screen {
             Screen::Setup => self.ui_setup(ctx),
-            Screen::Login => self.ui_login(ctx),
             Screen::Gallery => self.ui_gallery(ctx),
         }
         if self.screen == Screen::Gallery {
@@ -495,8 +499,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.player = None;
         self.shared.window_open.store(false, Ordering::SeqCst);
-        // Closing the window locks the private vault and logs the desktop out.
+        // Closing the window locks the private vault.
         self.shared.lock();
-        self.shared.desktop_authed.store(false, Ordering::SeqCst);
     }
 }

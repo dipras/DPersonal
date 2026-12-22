@@ -1,17 +1,14 @@
-//! Library setup, public login, and the hidden private unlock.
+//! Library setup and the hidden private unlock.
 
 use super::*;
 
 impl App {
-    // ------------------------------------------------------------ setup & login
+    // ------------------------------------------------------------ setup
 
     pub(super) fn ui_setup(&mut self, ctx: &egui::Context) {
         if let Some(res) = Self::poll_task(&mut self.task) {
             match res {
-                Ok(()) => {
-                    self.shared.desktop_authed.store(true, Ordering::SeqCst);
-                    return self.enter_gallery();
-                }
+                Ok(()) => return self.enter_gallery(),
                 Err(e) => self.set_msg(e, false),
             }
         }
@@ -33,14 +30,7 @@ impl App {
                     }
                 }
             });
-            field_label(ui, "Password");
-            password_field(ui, &mut self.pw1);
-            field_label(ui, "Confirm password");
-            let r = password_field(ui, &mut self.pw2);
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                create = true;
-            }
-            ui.label(RichText::new("Shared with friends. Media here isn't encrypted.").color(MUTED).small());
+            ui.label(RichText::new("Media here isn't encrypted. To share it with friends, set a network password in Settings.").color(MUTED).small());
             if let Some(o) = &old {
                 ui.checkbox(&mut self.move_old, "Move my existing vault into it")
                     .on_hover_text(o.display().to_string());
@@ -62,9 +52,10 @@ impl App {
             if Vault::library(root.clone()).exists() {
                 self.shared.config.lock().unwrap().library_path = root;
                 let _ = self.shared.save_config();
-                let _ = self.shared.open_public();
-                self.screen = Screen::Login;
-                self.set_msg("", false);
+                match self.shared.open_public() {
+                    Ok(_) => self.enter_gallery(),
+                    Err(e) => self.set_msg(format!("{e:#}"), false),
+                }
             } else {
                 self.set_msg("No library in that folder.", false);
             }
@@ -73,90 +64,19 @@ impl App {
         if !create || busy {
             return;
         }
-        if self.pw1 != self.pw2 {
-            return self.set_msg("Passwords don't match.", false);
-        }
-        if self.pw1.chars().count() < 6 {
-            return self.set_msg("Min. 6 characters.", false);
-        }
         if !root.is_absolute() {
             return self.set_msg("Use a full path.", false);
         }
-        let mut pw = std::mem::take(&mut self.pw1);
-        self.pw2.zeroize();
         let move_old = self.move_old && old.is_some();
         let st = self.shared.clone();
         let (tx, rx) = mpsc::channel();
         self.task = Some(rx);
         self.set_msg(if move_old { "Moving the vault…" } else { "" }, true);
         std::thread::spawn(move || {
-            let res = crate::library::setup(&st, &root, &pw, move_old);
-            pw.zeroize();
+            let res = crate::library::setup(&st, &root, move_old);
             let _ = tx.send(res.map_err(|e| format!("{e:#}")));
             st.notify();
         });
-    }
-
-    pub(super) fn ui_login(&mut self, ctx: &egui::Context) {
-        if let Some(res) = Self::poll_task(&mut self.task) {
-            match res {
-                Ok(()) => {
-                    self.shared.desktop_authed.store(true, Ordering::SeqCst);
-                    return self.enter_gallery();
-                }
-                Err(e) => self.set_msg(e, false),
-            }
-        }
-        let busy = self.task.is_some();
-        let mut submit = false;
-        let mut switch = false;
-        let path = self.shared.library().root.display().to_string();
-        auth_card(ctx, "DPersonal", |ui| {
-            ui.label(RichText::new(&path).color(MUTED).small());
-            ui.add_space(2.0);
-            let r = password_field(ui, &mut self.pw1);
-            if !busy && !r.has_focus() && self.pw1.is_empty() {
-                r.request_focus();
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                submit = true;
-            }
-            ui.add_space(6.0);
-            if ui.add_enabled(!busy, primary_wide("Log in")).clicked() {
-                submit = true;
-            }
-            ui.vertical_centered(|ui| {
-                if ui.add_enabled(!busy, link("Use another library")).clicked() {
-                    switch = true;
-                }
-            });
-            status_line(ui, busy, &self.msg, self.msg_ok);
-        });
-
-        if switch {
-            self.screen = Screen::Setup;
-            self.path = path;
-            self.set_msg("", false);
-            return;
-        }
-        if submit && !busy && !self.pw1.is_empty() {
-            let mut pw = std::mem::take(&mut self.pw1);
-            let st = self.shared.clone();
-            let (tx, rx) = mpsc::channel();
-            self.task = Some(rx);
-            self.set_msg("", true);
-            std::thread::spawn(move || {
-                let res = st.library().verify(&pw).and_then(|_| {
-                    if st.public().is_none() {
-                        st.open_public()?;
-                    }
-                    Ok(())
-                });
-                pw.zeroize();
-                let _ = tx.send(res.map_err(|e| format!("{e:#}")));
-                st.notify();
-            });
-        }
     }
 
     // ------------------------------------------------------------ hidden private unlock

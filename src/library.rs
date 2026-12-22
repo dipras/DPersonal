@@ -8,11 +8,12 @@ use anyhow::{bail, Context, Result};
 use crate::shared::Shared;
 use crate::vault::Vault;
 
-/// Create the library at `root` with the public password, move an old standalone vault into it, open it.
-pub fn setup(st: &Shared, root: &Path, password: &str, move_old_vault: bool) -> Result<()> {
+/// Create the library at `root` (no password: the network password is set in Settings),
+/// move an old standalone vault into it, open it.
+pub fn setup(st: &Shared, root: &Path, move_old_vault: bool) -> Result<()> {
     let lib = Vault::library(root.to_path_buf());
     if !lib.exists() {
-        lib.create(password)?;
+        lib.create("")?;
     }
     let old = st.config.lock().unwrap().vault_path.clone();
     {
@@ -110,13 +111,18 @@ mod tests {
         assert!(old_vault(&st).is_some());
 
         let root = dir.join("My Library");
-        setup(&st, &root, "public-pass", true).unwrap();
+        setup(&st, &root, true).unwrap();
         assert!(st.public().is_some());
         assert!(st.private().is_none());
         assert!(!old.exists(), "old vault moved");
         let private = st.vault();
         assert_eq!(private.root, root.join(".cache"));
         private.unlock("private-pass").unwrap();
+        // No network password until it's set in Settings.
+        assert!(!st.library().has_password());
+        assert!(st.library().verify("").is_err());
+        st.library().set_password("public-pass").unwrap();
+        assert!(st.library().has_password());
         assert!(st.library().verify("public-pass").is_ok());
         assert!(st.library().verify("private-pass").is_err());
         assert!(old_vault(&st).is_none());
