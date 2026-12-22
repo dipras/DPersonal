@@ -1,0 +1,467 @@
+//! Import picked/dropped files and folders: encrypt, verify (decrypt + compare hash),
+//! thumbnail, index, optionally delete the original.
+//!
+//! Album rules:
+//!   file                → the target album (current album, or Unsorted)
+//!   folder              → media directly inside goes to an album named after the folder
+//!   folder/child/...    → each child folder becomes its own album (deeper levels merge into it)
+
+use std::fs::{self, File};
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use anyhow::{anyhow, bail, Result};
+
+use crate::archive;
+use crate::crypto;
+use crate::index::{Item, Kind};
+use crate::media;
+use crate::object;
+use crate::shared::{now, Session, Shared};
+use crate::thumbs;
+
+#[derive(Clone, Default, Debug)]
+pub struct Progress {
+    /// Header text instead of "Importing n of m" (used when adding a game).
+    pub title: String,
+    /// Files.
+    pub total: usize,
+    pub done: usize,
+    /// Current file: "Encrypting" / "Verifying" / "Thumbnail".
+    pub phase: &'static str,
+    pub file_size: u64,
+    /// Work on the current file, 0..=2*file_size (encrypt pass + verify pass).
+    pub file_work: u64,
+    /// Bytes of all files / of finished files.
+    pub bytes_total: u64,
+    pub bytes_done: u64,
+    pub started: Option<Instant>,
+    pub imported: usize,
+    pub duplicates: usize,
+    pub current: String,
+    pub errors: Vec<String>,
+    pub finished: bool,
+}
+
+impl Progress {
+    /// Current file, 0..1.
+    pub fn file_fraction(&self) -> f32 {
+        if self.file_size == 0 {
+            return if self.phase.is_empty() { 0.0 } else { 1.0 };
+        }
+        (self.file_work as f64 / (2 * self.file_size) as f64).min(1.0) as f32
+    }
+
+    /// Plaintext bytes processed overall (each file counts once).
+    pub fn processed(&self) -> u64 {
+        self.bytes_done + self.file_work / 2
+    }
+
+    /// Everything, 0..1.
+    pub fn total_fraction(&self) -> f32 {
+        if self.bytes_total == 0 {
+            return if self.total == 0 { 0.0 } else { self.done as f32 / self.total as f32 };
+        }
+        ((2 * self.bytes_done + self.file_work) as f64 / (2 * self.bytes_total) as f64).min(1.0) as f32
+    }
+
+    /// Bytes per second since the start.
+    pub fn speed(&self) -> Option<f64> {
+        let secs = self.started?.elapsed().as_secs_f64();
+        (secs > 1.0).then(|| self.processed() as f64 / secs)
+    }
+
+    /// Seconds left, from the average speed.
+    pub fn eta(&self) -> Option<f64> {
+        let s = self.speed()?;
+        (s > 0.0).then(|| self.bytes_total.saturating_sub(self.processed()) as f64 / s)
+    }
+}
+
+/// Counts bytes read, for progress.
+struct Counting<R, F> {
+    inner: R,
+    n: u64,
+    on_read: F,
+}
+
+impl<R: Read, F: FnMut(u64)> Read for Counting<R, F> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let k = self.inner.read(buf)?;
+        self.n += k as u64;
+        (self.on_read)(self.n);
+        Ok(k)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Dest {
+    /// Existing album id; None = Unsorted.
+    Album(Option<String>),
+    /// Album by name, created if missing.
+    Named(String),
+}
+
+/// Expand picked/dropped paths into (file, destination).
+pub fn plan(paths: &[PathBuf], target: Option<String>) -> Vec<(PathBuf, Dest)> {
+    let mut out = Vec::new();
+    for p in paths {
+        if p.is_dir() {
+            let name = folder_name(p);
+            for (f, sub) in scan_dir(p) {
+                let dest = match sub {
+                    Some(child) => Dest::Named(child),
+                    None => Dest::Named(name.clone()),
+                };
+                out.push((f, dest));
+            }
+        } else if p.is_file() && media::classify(p).is_some() {
+            out.push((p.clone(), Dest::Album(target.clone())));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
+}
+
+fn folder_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Untitled".into())
+}
+
+/// Media under `root`, with the name of the top-level child folder it lives in (None = directly in root).
+fn scan_dir(root: &Path) -> Vec<(PathBuf, Option<String>)> {
+    let mut out = Vec::new();
+    walk(root, None, &mut out);
+    out
+}
+
+fn walk(dir: &Path, child: Option<&str>, out: &mut Vec<(PathBuf, Option<String>)>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let p = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            let name = child.map(str::to_string).unwrap_or_else(|| folder_name(&p));
+            walk(&p, Some(&name), out);
+        } else if ft.is_file() && media::classify(&p).is_some() {
+            out.push((p, child.map(str::to_string)));
+        }
+    }
+}
+
+fn publish(st: &Shared, p: &Progress) {
+    *st.progress.lock().unwrap() = Some(p.clone());
+    st.notify();
+}
+
+/// Run on its own thread. Caller must set `st.importing` first.
+pub fn run(st: Arc<Shared>, paths: Vec<PathBuf>, target: Option<String>) {
+    let mut p = Progress::default();
+    match st.session() {
+        Some(sess) => {
+            let delete = st.config.lock().unwrap().delete_after_import;
+            import_all(&st, &sess, &paths, target, delete, &mut p, &|p| publish(&st, p))
+        }
+        None => p.errors.push("Vault is locked".into()),
+    }
+    p.finished = true;
+    p.current.clear();
+    st.importing.store(false, Ordering::SeqCst);
+    publish(&st, &p);
+    st.bump_index();
+}
+
+/// One unit of work: a loose media file, or an archive (all its media go to one album).
+enum Unit {
+    File(PathBuf, Dest, u64),
+    Archive(PathBuf, Vec<archive::Entry>),
+}
+
+/// Import into `sess`. `out` receives progress updates (at most ~10×/s per file).
+pub(crate) fn import_all(
+    st: &Shared,
+    sess: &Arc<Session>,
+    paths: &[PathBuf],
+    target: Option<String>,
+    delete: bool,
+    p: &mut Progress,
+    out: &dyn Fn(&Progress),
+) {
+    out(p);
+    let mut units: Vec<Unit> =
+        plan(paths, target).into_iter().map(|(f, d)| { let s = fs::metadata(&f).map(|m| m.len()).unwrap_or(0); Unit::File(f, d, s) }).collect();
+    for a in archive::find(paths) {
+        match archive::list(&a) {
+            Ok(entries) if entries.is_empty() => p.errors.push(format!("{}: no media inside", file_name(&a))),
+            Ok(entries) => units.push(Unit::Archive(a, entries)),
+            Err(e) => p.errors.push(format!("{}: {e:#}", file_name(&a))),
+        }
+    }
+    for u in &units {
+        match u {
+            Unit::File(_, _, size) => {
+                p.total += 1;
+                p.bytes_total += size;
+            }
+            Unit::Archive(_, entries) => {
+                p.total += entries.len();
+                p.bytes_total += entries.iter().map(|e| e.size).sum::<u64>();
+            }
+        }
+    }
+    p.started = Some(Instant::now());
+    out(p);
+    let tmp_dir = sess.vault.root.join(".tmp");
+
+    for unit in units {
+        if !st.is_current(sess) {
+            p.errors.push("Vault locked, import stopped".into());
+            break;
+        }
+        match unit {
+            Unit::File(path, dest, size) => {
+                let name = file_name(&path);
+                let modified = mtime(&path);
+                let res = step(st, p, out, &name, size, |report| {
+                    let (kind, mime) = media::classify(&path).ok_or_else(|| anyhow!("not a media file"))?;
+                    let src = BufReader::with_capacity(1 << 20, File::open(&path)?);
+                    import_reader(sess, src, size, &name, kind, mime, modified, &dest, report)
+                });
+                if res.is_ok() && delete {
+                    if let Err(e) = fs::remove_file(&path) {
+                        p.errors.push(format!("{name}: imported, but original not deleted ({e})"));
+                    }
+                }
+            }
+            Unit::Archive(path, entries) => {
+                let arc_name = file_name(&path);
+                let dest = Dest::Named(archive::album_name(&path));
+                let modified = mtime(&path);
+                let mut failed = 0usize;
+                let res = archive::for_each(&path, &entries, &tmp_dir, |e, reader| {
+                    if !st.is_current(sess) {
+                        failed += 1;
+                        return;
+                    }
+                    let label = format!("{arc_name} › {}", e.name);
+                    let r = step(st, p, out, &label, e.size, |report| {
+                        let mut reader = reader?;
+                        let (kind, mime) = media::classify(Path::new(&e.name)).ok_or_else(|| anyhow!("not a media file"))?;
+                        report("Extracting", 0);
+                        import_reader(sess, &mut reader, e.size, &e.name, kind, mime, modified, &dest, report)
+                    });
+                    if r.is_err() {
+                        failed += 1;
+                    }
+                });
+                if let Err(e) = res {
+                    p.errors.push(format!("{arc_name}: {e:#}"));
+                    failed += 1;
+                }
+                // Delete the archive only if everything in it made it into the vault.
+                if delete && failed == 0 && !archive::is_multipart(&path) {
+                    if let Err(e) = fs::remove_file(&path) {
+                        p.errors.push(format!("{arc_name}: imported, but original not deleted ({e})"));
+                    }
+                }
+            }
+        }
+    }
+    let _ = fs::remove_dir(&tmp_dir); // only if empty
+
+    if delete {
+        for dir in paths.iter().filter(|d| d.is_dir()) {
+            remove_empty_dirs(dir);
+            let _ = fs::remove_dir(dir); // only if empty
+        }
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+fn mtime(p: &Path) -> u64 {
+    fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Import one item with progress; updates the counters. Returns the result (Ok(dup)).
+fn step(
+    st: &Shared,
+    p: &mut Progress,
+    out: &dyn Fn(&Progress),
+    label: &str,
+    size: u64,
+    f: impl FnOnce(&mut dyn FnMut(&'static str, u64)) -> Result<bool>,
+) -> Result<bool> {
+    p.current = label.to_string();
+    p.file_size = size;
+    p.file_work = 0;
+    p.phase = "Encrypting";
+    out(p);
+
+    // Publish at most ~10×/s.
+    let mut last = Instant::now();
+    let res = {
+        let mut report = |phase: &'static str, work: u64| {
+            p.phase = phase;
+            p.file_work = work.min(2 * p.file_size);
+            if last.elapsed() >= Duration::from_millis(100) {
+                last = Instant::now();
+                out(p);
+            }
+        };
+        f(&mut report)
+    };
+    p.bytes_done += size;
+    p.file_work = 0;
+    p.file_size = 0;
+    p.phase = "";
+    match &res {
+        Ok(true) => p.duplicates += 1,
+        Ok(false) => p.imported += 1,
+        Err(e) => p.errors.push(format!("{label}: {e:#}")),
+    }
+    p.done += 1;
+    st.touch();
+    st.bump_index();
+    res
+}
+
+/// Encrypt `len` bytes from `src`, verify, dedupe, thumbnail, index. Ok(true) if it was already in the vault.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn import_reader(
+    sess: &Session,
+    src: impl Read,
+    len: u64,
+    name: &str,
+    kind: Kind,
+    mime: &str,
+    modified: u64,
+    dest: &Dest,
+    report: &mut dyn FnMut(&'static str, u64),
+) -> Result<bool> {
+    let id = crypto::random_id();
+    let dst = sess.vault.object_path(&id);
+    let src = Counting { inner: src, n: 0, on_read: |n: u64| report("Encrypting", n) };
+    let h1 = object::encrypt_to(sess.key(), &id, src, len, &dst)?;
+
+    let h2 = match object::hash_object_progress(sess.key(), &id, &dst, |n| report("Verifying", len + n)) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = fs::remove_file(&dst);
+            return Err(e.context("verification failed"));
+        }
+    };
+    if h1 != h2 {
+        let _ = fs::remove_file(&dst);
+        bail!("verification failed: decrypted data differs");
+    }
+
+    let sha = hex::encode(h1);
+    if sess.index.lock().unwrap().items.iter().any(|it| it.sha256 == sha) {
+        let _ = fs::remove_file(&dst);
+        return Ok(true);
+    }
+
+    // Photo thumbnails are made now (from the vault copy); video thumbnails on first playback.
+    let mut thumb = None;
+    if kind == Kind::Image && len < 200 * 1024 * 1024 {
+        report("Thumbnail", 2 * len);
+        if let Some(jpeg) = object::read_all(sess.key(), &id, &dst).ok().and_then(|b| thumbs::jpeg_thumb_from_bytes(&b)) {
+            let tid = crypto::random_id();
+            let tdst = sess.vault.object_path(&tid);
+            if object::encrypt_to(sess.key(), &tid, jpeg.as_slice(), jpeg.len() as u64, &tdst).is_ok() {
+                thumb = Some(tid);
+            }
+        }
+    }
+
+    let mut idx = sess.index.lock().unwrap();
+    let album = match dest {
+        Dest::Album(Some(a)) if idx.album(a).is_some() => Some(a.clone()),
+        Dest::Album(_) => None,
+        Dest::Named(n) => Some(idx.ensure_album(n)),
+    };
+    idx.items.push(Item {
+        id: id.clone(),
+        name: name.to_string(),
+        folder: String::new(),
+        album,
+        tags: Vec::new(),
+        kind,
+        mime: mime.to_string(),
+        size: len,
+        added: now(),
+        modified,
+        sha256: sha,
+        thumb: thumb.clone(),
+    });
+    drop(idx);
+    if let Err(e) = sess.save_index() {
+        sess.index.lock().unwrap().items.retain(|it| it.id != id);
+        let _ = fs::remove_file(&dst);
+        if let Some(t) = thumb {
+            let _ = fs::remove_file(sess.vault.object_path(&t));
+        }
+        return Err(e.context("failed to save index"));
+    }
+    Ok(false)
+}
+fn remove_empty_dirs(dir: &Path) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            let p = entry.path();
+            remove_empty_dirs(&p);
+            let _ = fs::remove_dir(&p); // fails if not empty, which is intended
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_maps_folders_to_albums() {
+        let root = std::env::temp_dir().join(format!("dpv-plan-{}", crypto::random_id()));
+        let touch = |rel: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, b"x").unwrap();
+        };
+        touch("Trip/a.jpg");
+        touch("Trip/notes.txt");
+        touch("Trip/Bali/b.jpg");
+        touch("Trip/Lombok/c.mp4");
+        touch("Trip/Lombok/Day 1/d.jpg");
+        touch("Trip/.hidden/e.jpg");
+        touch("single.png");
+
+        let got = plan(&[root.join("Trip"), root.join("single.png"), root.join("single.png")], Some("A1".into()));
+        let name = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().to_string();
+        let mut got: Vec<(String, Dest)> = got.iter().map(|(p, d)| (name(p), d.clone())).collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        let n = |s: &str| Dest::Named(s.into());
+        assert_eq!(got, vec![
+            ("a.jpg".into(), n("Trip")),
+            ("b.jpg".into(), n("Bali")),
+            ("c.mp4".into(), n("Lombok")),
+            ("d.jpg".into(), n("Lombok")),
+            ("single.png".into(), Dest::Album(Some("A1".into()))),
+        ]);
+        let _ = fs::remove_dir_all(&root);
+    }
+}

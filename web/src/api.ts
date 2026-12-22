@@ -1,0 +1,114 @@
+export interface Album {
+  id: string; name: string; tags: string[]; cover: string | null;
+  count: number; photos: number; videos: number; created: number; updated: number;
+}
+export interface Unsorted { count: number; photos: number; videos: number; cover: string | null }
+export interface Library { albums: Album[]; unsorted: Unsorted; tags: string[] }
+export interface Item {
+  id: string; name: string; kind: 'image' | 'video'; mime: string; size: number;
+  added: number; modified: number; thumb: string | null; album: string; tags: string[]; playable: boolean;
+}
+export interface Status { authed: boolean; private: boolean; library: boolean }
+export type Space = 'library' | 'private';
+
+export class ApiError extends Error {
+  code: string;
+  status: number;
+  constructor(code: string, message: string, status: number) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+type AuthHandler = (code: 'locked') => void;
+let authHandler: AuthHandler | null = null;
+export const setAuthErrorHandler = (fn: AuthHandler | null) => { authHandler = fn; };
+let privHandler: (() => void) | null = null;
+export const setPrivateLockedHandler = (fn: (() => void) | null) => { privHandler = fn; };
+
+let space: Space = 'library';
+export const setSpace = (s: Space) => { space = s; };
+export const getSpace = () => space;
+/** URL prefix of a space; the only place that knows the paths. */
+export const baseOf = (s: Space) => (s === 'private' ? '/api/p' : '/api');
+export const isAuthError = (e: unknown) =>
+  e instanceof ApiError && e.code === 'locked';
+export const isPrivateLocked = (e: unknown) =>
+  e instanceof ApiError && e.code === 'private_locked';
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init });
+  } catch {
+    throw new ApiError('network', 'Cannot reach the laptop.', 0);
+  }
+  let body: any = null;
+  try { body = await res.json(); } catch { /* not json */ }
+  if (!res.ok) {
+    const code: string = body?.error ?? 'http_' + res.status;
+    const err = new ApiError(code, body?.message ?? code, res.status);
+    if (code === 'locked') authHandler?.(code);
+    else if (code === 'private_locked') privHandler?.();
+    throw err;
+  }
+  return body as T;
+}
+
+const post = <T>(path: string, data?: unknown) =>
+  request<T>(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data ?? {}),
+  });
+
+const send = <T>(method: string, path: string, data?: unknown) =>
+  request<T>(path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+
+export interface UploadStatus {
+  state: 'uploading' | 'importing' | 'done' | 'error';
+  received: number; chunks: number; progress: number;
+  imported: number; duplicates: number; errors: string[]; message: string;
+}
+
+export const api = {
+  status: () => request<Status>('/api/status'),
+  login: (password: string) => post<{ ok: true }>('/api/login', { password }),
+  logout: () => post<{ ok: true }>('/api/logout'),
+  unlock: (password: string) => post<{ ok: true }>('/api/unlock', { password }),
+  lockPrivate: () => post<{ ok: true }>('/api/lock'),
+  library: () => request<Library>(baseOf(space) + '/library'),
+  items: (album: string) => request<Item[]>(baseOf(space) + '/items?album=' + encodeURIComponent(album)),
+
+  createAlbum: (name: string) => post<{ id: string }>(baseOf(space) + '/albums', { name }),
+  patchAlbum: (id: string, body: { name?: string; tags?: string[]; cover?: string }) =>
+    send<{ ok: true }>('PATCH', baseOf(space) + '/albums/' + encodeURIComponent(id), body),
+  deleteAlbum: (id: string) => send<{ ok: true }>('DELETE', baseOf(space) + '/albums/' + encodeURIComponent(id)),
+  moveItems: (ids: string[], album: string | null) => post<{ ok: true }>(baseOf(space) + '/items/move', { ids, album }),
+  tagItems: (ids: string[], add: string[], remove: string[]) => post<{ ok: true }>(baseOf(space) + '/items/tags', { ids, add, remove }),
+  deleteItems: (ids: string[]) => post<{ ok: true }>(baseOf(space) + '/items/delete', { ids }),
+
+  // Uploads take the space they were queued in, so they survive a space switch.
+  startUpload: (sp: Space, name: string, size: number, modified: number, album: string | null, signal?: AbortSignal) =>
+    request<{ id: string; chunk_size: number }>(baseOf(sp) + '/uploads', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ name, size, modified, album }),
+    }),
+  putChunk: (sp: Space, id: string, index: number, blob: Blob, signal?: AbortSignal) =>
+    request<{ received: number; chunks: number }>(`${baseOf(sp)}/uploads/${encodeURIComponent(id)}/${index}`, {
+      method: 'PUT', body: blob, headers: { 'Content-Type': 'application/octet-stream' }, signal,
+    }),
+  finishUpload: (sp: Space, id: string, signal?: AbortSignal) =>
+    request<{ ok: true }>(`${baseOf(sp)}/uploads/${encodeURIComponent(id)}/finish`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal,
+    }),
+  uploadStatus: (sp: Space, id: string, signal?: AbortSignal) => request<UploadStatus>(baseOf(sp) + '/uploads/' + encodeURIComponent(id), { signal }),
+  cancelUpload: (sp: Space, id: string) => send<{ ok: true }>('DELETE', baseOf(sp) + '/uploads/' + encodeURIComponent(id)),
+};
+export const thumbUrl = (id: string) => baseOf(space) + '/thumb/' + encodeURIComponent(id);
+export const mediaUrl = (id: string) => baseOf(space) + '/media/' + encodeURIComponent(id);

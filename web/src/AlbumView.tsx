@@ -1,0 +1,127 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, isAuthError, type Item, type Library } from './api';
+import { albumMenu, coverFlow, deleteItemsFlow, itemTagsFlow, moveFlow } from './edit';
+import { IconBack, IconClose, IconMore, Spinner } from './icons';
+import { exitSelection, unwindLayers, useSelectionLayer } from './modal';
+import Tile from './Tile';
+import { onUploadFinished } from './uploadQueue';
+import Viewer from './Viewer';
+
+interface Props {
+  albumId: string;
+  name: string;
+  readOnly: boolean;
+  viewerIndex: number | null;
+  back: () => void;
+  openViewer: (i: number) => void;
+  closeViewer: () => void;
+  onMediaError: () => void;
+  registerNames: (l: Library) => void;
+}
+type Kind = 'all' | 'image' | 'video';
+
+export default function AlbumView(p: Props) {
+  const [items, setItems] = useState<Item[] | null>(null);
+  const [lib, setLib] = useState<Library | null>(null);
+  const [err, setErr] = useState('');
+  const [kind, setKind] = useState<Kind>('all');
+  const [sel, setSel] = useState<Set<string> | null>(null);
+  const alive = useRef(true);
+  const isUnsorted = p.albumId === 'unsorted';
+
+  useSelectionLayer(sel !== null, () => setSel(null));
+
+  const load = useCallback(() => {
+    Promise.all([api.items(p.albumId), api.library()]).then(([it, l]) => {
+      if (!alive.current) return;
+      setItems(it); setLib(l); p.registerNames(l);
+      setSel((s) => (s ? new Set([...s].filter((id) => it.some((x) => x.id === id))) : s));
+    }).catch((e) => { if (alive.current && !isAuthError(e)) setErr(e.message); });
+  }, [p.albumId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    alive.current = true;
+    setItems(null); setErr(''); setSel(null);
+    load();
+    return () => { alive.current = false; };
+  }, [load]);
+  useEffect(() => onUploadFinished(load), [load]);
+
+  const album = lib?.albums.find((a) => a.id === p.albumId);
+  const name = isUnsorted ? 'Unsorted' : album?.name ?? p.name;
+  const list = useMemo(() => (items ?? []).filter((i) => kind === 'all' || i.kind === kind), [items, kind]);
+
+  // viewer closes when its list becomes empty (last item deleted/moved)
+  useEffect(() => { if (p.viewerIndex !== null && items && list.length === 0) p.closeViewer(); }, [p.viewerIndex, items, list.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const selected = sel ? list.filter((i) => sel.has(i.id)) : [];
+  const ids = selected.map((i) => i.id);
+  const toggle = (id: string) => setSel((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+
+  const afterEdit = () => { unwindLayers(); load(); };
+  const menu = () => {
+    if (!album) return;
+    albumMenu(album, lib?.tags ?? [], {
+      changed: load,
+      deleted: () => unwindLayers(1), // pops the sheet and leaves the album
+    });
+  };
+
+  return (
+    <div className="screen">
+      {sel ? (
+        <header className="topbar">
+          <button className="icon-btn" onClick={exitSelection} aria-label="Cancel selection"><IconClose /></button>
+          <div className="title"><div className="title-name">{sel.size} selected</div></div>
+          <button className="link" onClick={() => setSel(new Set(sel.size === list.length ? [] : list.map((i) => i.id)))}>
+            {sel.size === list.length && list.length > 0 ? 'Select none' : 'Select all'}
+          </button>
+        </header>
+      ) : (
+        <header className="topbar">
+          <button className="icon-btn" onClick={p.back} aria-label="Back"><IconBack /></button>
+          <div className="title">
+            <div className="title-name">{name}</div>
+            {items && <div className="title-sub">{list.length} item{list.length === 1 ? '' : 's'}</div>}
+          </div>
+          {!isUnsorted && !p.readOnly && <button className="icon-btn" onClick={menu} aria-label="Album actions" disabled={!album}><IconMore /></button>}
+        </header>
+      )}
+      <div className="seg-wrap">
+        <span className="seg">
+          {(['all', 'image', 'video'] as Kind[]).map((k) => (
+            <button key={k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>
+              {k === 'all' ? 'All' : k === 'image' ? 'Photos' : 'Videos'}
+            </button>
+          ))}
+        </span>
+      </div>
+
+      {!items && !err && <div className="loading"><Spinner /></div>}
+      {err && <p className="error pad">{err}</p>}
+      {items && list.length === 0 && <p className="muted pad">Nothing here.</p>}
+
+      <div className="grid tiles">
+        {list.map((it, i) => (
+          <Tile key={it.id} item={it} selecting={sel !== null} selected={!!sel?.has(it.id)}
+            onTap={() => (sel ? toggle(it.id) : p.openViewer(i))}
+            onLong={() => { if (!p.readOnly) { if (sel) toggle(it.id); else setSel(new Set([it.id])); } }} />
+        ))}
+      </div>
+
+      {sel && (
+        <div className="selbar">
+          <button disabled={!ids.length} onClick={() => moveFlow(ids, p.albumId, afterEdit)}>Move</button>
+          {isUnsorted && <button disabled={!ids.length} onClick={() => itemTagsFlow(selected, afterEdit)}>Tags</button>}
+          {!isUnsorted && <button disabled={ids.length !== 1} onClick={() => coverFlow(p.albumId, ids[0], afterEdit)}>Set cover</button>}
+          <button className="danger-text" disabled={!ids.length} onClick={() => deleteItemsFlow(ids, afterEdit)}>Delete</button>
+        </div>
+      )}
+
+      {p.viewerIndex !== null && list.length > 0 && (
+        <Viewer items={list} start={Math.min(p.viewerIndex, list.length - 1)} albumId={p.albumId} readOnly={p.readOnly}
+          onClose={p.closeViewer} onMediaError={p.onMediaError} onChanged={load} />
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,429 @@
+//! Photo/video viewer and mpv polling.
+
+use super::*;
+
+impl App {
+    pub(super) fn poll_player(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        if let Some(p) = &self.player {
+            while let Ok(e) = p.events.try_recv() {
+                events.push(e);
+            }
+        }
+        for e in events {
+            match e {
+                PlayerEvent::Close => self.close_viewer(ctx),
+                PlayerEvent::Next => self.step(1),
+                PlayerEvent::Prev => self.step(-1),
+                PlayerEvent::Fullscreen => self.toggle_fullscreen(ctx),
+                PlayerEvent::FileLoaded => {
+                    if let Some(v) = &mut self.viewer {
+                        v.loaded_at = Some(Instant::now());
+                    }
+                }
+                PlayerEvent::EndFileError => {
+                    if let Some(v) = &mut self.viewer {
+                        if matches!(v.content, Content::Mpv) {
+                            v.content = Content::Failed("Can't play this file.".into());
+                        }
+                    }
+                }
+                PlayerEvent::Shutdown => self.player = None,
+            }
+        }
+
+        let showing_video = self.viewer.as_ref().is_some_and(|v| matches!(v.content, Content::Mpv));
+        if showing_video {
+            if let Some(p) = &self.player {
+                self.video = p.state();
+            }
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+
+        // Playback counts as activity for auto-lock.
+        if self.last_play_check.elapsed() > Duration::from_secs(5) {
+            self.last_play_check = Instant::now();
+            if showing_video && !self.video.paused {
+                self.shared.touch();
+            }
+        }
+
+        // Video thumbnail: grab a frame ~2 s into first playback.
+        let wants_thumb = self.viewer.as_ref().is_some_and(|v| {
+            v.item.kind == Kind::Video
+                && v.item.thumb.is_none()
+                && !v.thumb_requested
+                && matches!(v.content, Content::Mpv)
+                && v.loaded_at.is_some_and(|t| t.elapsed() > Duration::from_secs(2))
+        });
+        if wants_thumb {
+            if let (Some(v), Some(p)) = (&mut self.viewer, &self.player) {
+                v.thumb_requested = true;
+                let (handle, st, id) = (p.handle(), self.shared.clone(), v.item.id.clone());
+                std::thread::spawn(move || {
+                    let Some((w, h, rgb)) = handle.screenshot_rgb() else { return };
+                    let Some(img) = image::RgbImage::from_raw(w, h, rgb) else { return };
+                    let Some(jpeg) = thumbs::jpeg_thumb(&image::DynamicImage::ImageRgb8(img)) else { return };
+                    if let Some(sess) = st.session() {
+                        if sess.set_thumb(&id, &jpeg).is_ok() {
+                            st.bump_index();
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ viewer
+
+    pub(super) fn open_viewer(&mut self, pos: usize) {
+        let Some(&idx) = self.view.get(pos) else { return };
+        self.viewer = Some(Viewer {
+            pos,
+            item: self.items[idx].clone(),
+            content: Content::Loading,
+            delete_armed: None,
+            loaded_at: None,
+            thumb_requested: false,
+        });
+        self.load_current();
+    }
+
+    pub(super) fn load_current(&mut self) {
+        if let Some(p) = &mut self.player {
+            p.stop();
+            p.set_rect(None);
+        }
+        self.seek_drag = None;
+        self.video.pos = 0.0;
+        self.video.duration = 0.0;
+        let Some(v) = &mut self.viewer else { return };
+        v.loaded_at = None;
+        v.thumb_requested = false;
+        v.delete_armed = None;
+        match v.item.kind {
+            Kind::Image => {
+                v.content = Content::Loading;
+                self.loader.full(v.item.id.clone(), self.max_texture);
+            }
+            Kind::Video => self.show_in_mpv(),
+        }
+    }
+
+    pub(super) fn show_in_mpv(&mut self) {
+        if self.player.is_none() && self.player_error.is_none() {
+            match self.hwnd {
+                Some(h) => match Player::new(h, self.shared.clone()) {
+                    Ok(p) => self.player = Some(p),
+                    Err(e) => self.player_error = Some(format!("{e:#}")),
+                },
+                None => self.player_error = Some("window not ready".into()),
+            }
+        }
+        let Some(v) = &mut self.viewer else { return };
+        v.content = match (&self.player, &self.player_error) {
+            (Some(p), _) => match p.load(&v.item.id) {
+                Ok(()) => Content::Mpv,
+                Err(e) => Content::Failed(format!("{e:#}")),
+            },
+            (None, Some(err)) => Content::Failed(format!("Player unavailable: {err}")),
+            (None, None) => Content::Failed("Player unavailable.".into()),
+        };
+    }
+
+    pub(super) fn close_viewer(&mut self, ctx: &egui::Context) {
+        if let Some(p) = &mut self.player {
+            p.stop();
+            p.set_rect(None);
+        }
+        self.viewer = None;
+        if self.fullscreen {
+            self.fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+    }
+
+    pub(super) fn step(&mut self, d: i32) {
+        let n = self.view.len() as i32;
+        let Some(v) = &mut self.viewer else { return };
+        if n == 0 {
+            return;
+        }
+        let pos = (v.pos as i32 + d).rem_euclid(n) as usize;
+        v.pos = pos;
+        v.item = self.items[self.view[pos]].clone();
+        self.load_current();
+    }
+
+    pub(super) fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        self.fullscreen = !self.fullscreen;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+    }
+
+    /// The viewed item is gone from the view: show the next one, or close.
+    pub(super) fn after_removed_from_view(&mut self, ctx: &egui::Context, pos: usize) {
+        if self.view.is_empty() {
+            self.close_viewer(ctx);
+            return;
+        }
+        let pos = pos.min(self.view.len() - 1);
+        if let Some(v) = &mut self.viewer {
+            v.pos = pos;
+            v.item = self.items[self.view[pos]].clone();
+        }
+        self.load_current();
+    }
+
+    pub(super) fn delete_current(&mut self, ctx: &egui::Context) {
+        let Some(v) = &self.viewer else { return };
+        let (id, pos) = (v.item.id.clone(), v.pos);
+        if let Some(p) = &mut self.player {
+            p.stop();
+            p.set_rect(None);
+        }
+        if self.op(|s| s.delete_items(&[id])) {
+            self.after_removed_from_view(ctx, pos);
+        }
+    }
+
+    // ------------------------------------------------------------ viewer UI
+
+    pub(super) fn ui_viewer(&mut self, ctx: &egui::Context) {
+        let Some(v) = &self.viewer else { return };
+        let mut action: Option<Action> = None;
+        let armed = v.delete_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+        let item_album = Self::album_of(&self.album_ids, &v.item).map(str::to_string);
+        let is_video = matches!(v.content, Content::Mpv);
+        let (name, meta) = (v.item.name.clone(), format!("{}  ·  {} of {}", fmt_size(v.item.size), v.pos + 1, self.view.len()));
+        let item_tags = v.item.tags.clone();
+
+        if !self.fullscreen {
+            egui::TopBottomPanel::top("viewer_top").frame(bar_frame()).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if icon_button(ui, icon::BACK, "Back (Esc)").clicked() {
+                        action = Some(Action::Close);
+                    }
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(truncate(&name, 60)).strong());
+                    ui.label(RichText::new(&meta).color(MUTED).small());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let del = if armed { RichText::new("Confirm delete").color(DANGER) } else { RichText::new(icon::DELETE) };
+                        if ui.add(egui::Button::new(del).min_size(vec2(34.0, 30.0))).on_hover_text("Delete (Del)").clicked() {
+                            action = Some(Action::Delete);
+                        }
+                        if icon_button(ui, icon::FULLSCREEN, "Fullscreen (F)").clicked() {
+                            action = Some(Action::ToggleFullscreen);
+                        }
+                        if item_album.is_some() && ui.button("Set as cover").clicked() {
+                            action = Some(Action::SetCover);
+                        }
+                        if let Some(t) = move_menu(ui, &self.albums, item_album.as_deref(), &mut self.new_album_name) {
+                            action = Some(Action::Move(t));
+                        }
+                    });
+                });
+                // Unsorted media has its own tags.
+                if item_album.is_none() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for t in &item_tags {
+                            if chip(ui, &format!("#{t}  {}", icon::CLOSE), false).on_hover_text("Remove tag").clicked() {
+                                action = Some(Action::Untag(t.clone()));
+                            }
+                        }
+                        if let Some(t) = tag_input(ui, &self.all_tags, &item_tags, &mut self.item_tag_input) {
+                            action = Some(Action::Tag(t));
+                        }
+                    });
+                }
+            });
+        }
+
+        if is_video {
+            egui::TopBottomPanel::bottom("video_controls").frame(bar_frame()).show(ctx, |ui| {
+                if let Some(a) = self.ui_video_controls(ui) {
+                    action = Some(a);
+                }
+            });
+        }
+
+        let ppp = ctx.pixels_per_point();
+        let mut video_rect: Option<[i32; 4]> = None;
+        egui::CentralPanel::default().frame(Frame::default().fill(Color32::BLACK)).show(ctx, |ui| {
+            let rect = ui.max_rect();
+            let v = self.viewer.as_ref().unwrap();
+            match &v.content {
+                Content::Loading => {
+                    ui.put(Rect::from_center_size(rect.center(), vec2(40.0, 40.0)), egui::Spinner::new().size(32.0).color(MUTED));
+                }
+                Content::Image(tex) => {
+                    let [w, h] = tex.size();
+                    let natural = vec2(w as f32, h as f32) / ppp;
+                    let scale = (rect.width() / natural.x).min(rect.height() / natural.y).min(1.0);
+                    let r = Rect::from_center_size(rect.center(), natural * scale);
+                    let resp = ui.allocate_rect(rect, Sense::click());
+                    ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    // Left click = previous, right click = next.
+                    if resp.clicked() {
+                        action = Some(Action::Step(-1));
+                    } else if resp.secondary_clicked() {
+                        action = Some(Action::Step(1));
+                    }
+                }
+                Content::Mpv => {
+                    video_rect = Some([
+                        (rect.left() * ppp).round() as i32,
+                        (rect.top() * ppp).round() as i32,
+                        (rect.width() * ppp).round() as i32,
+                        (rect.height() * ppp).round() as i32,
+                    ]);
+                }
+                Content::Failed(msg) => {
+                    let resp = ui.allocate_rect(rect, Sense::click());
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), MUTED);
+                    if resp.clicked() {
+                        action = Some(Action::Step(-1));
+                    } else if resp.secondary_clicked() {
+                        action = Some(Action::Step(1));
+                    }
+                }
+            }
+        });
+        // An open menu would be hidden behind the video window.
+        let menu_open = ctx.memory(|m| m.any_popup_open());
+        if let Some(p) = &mut self.player {
+            p.set_rect(if menu_open { None } else { video_rect });
+        }
+
+        if !ctx.wants_keyboard_input() && self.dialog.is_none() && self.settings.is_none() {
+            let player = self.player.as_ref().filter(|_| is_video);
+            ctx.input(|i| {
+                if i.pointer.button_pressed(PointerButton::Extra1) {
+                    action = Some(Action::Step(-1));
+                } else if i.pointer.button_pressed(PointerButton::Extra2) {
+                    action = Some(Action::Step(1));
+                }
+                if i.key_pressed(Key::Escape) {
+                    action = Some(if self.fullscreen { Action::ToggleFullscreen } else { Action::Close });
+                } else if i.key_pressed(Key::PageUp) {
+                    action = Some(Action::Step(-1));
+                } else if i.key_pressed(Key::PageDown) {
+                    action = Some(Action::Step(1));
+                } else if i.key_pressed(Key::F) || i.key_pressed(Key::F11) {
+                    action = Some(Action::ToggleFullscreen);
+                } else if i.key_pressed(Key::Delete) {
+                    action = Some(Action::Delete);
+                } else if let Some(p) = player {
+                    if i.key_pressed(Key::Space) || i.key_pressed(Key::K) {
+                        p.toggle_pause();
+                    } else if i.key_pressed(Key::ArrowLeft) {
+                        p.seek_by(-5.0);
+                    } else if i.key_pressed(Key::ArrowRight) {
+                        p.seek_by(5.0);
+                    } else if i.key_pressed(Key::ArrowUp) {
+                        p.set_volume(self.video.volume + 5.0);
+                    } else if i.key_pressed(Key::ArrowDown) {
+                        p.set_volume(self.video.volume - 5.0);
+                    } else if i.key_pressed(Key::M) {
+                        p.toggle_mute();
+                    }
+                } else if i.key_pressed(Key::ArrowLeft) {
+                    action = Some(Action::Step(-1));
+                } else if i.key_pressed(Key::ArrowRight) {
+                    action = Some(Action::Step(1));
+                }
+            });
+        }
+
+        match action {
+            Some(Action::Close) => self.close_viewer(ctx),
+            Some(Action::Step(d)) => self.step(d),
+            Some(Action::ToggleFullscreen) => self.toggle_fullscreen(ctx),
+            Some(Action::Delete) => {
+                if armed {
+                    self.delete_current(ctx);
+                } else if let Some(v) = &mut self.viewer {
+                    v.delete_armed = Some(Instant::now());
+                }
+            }
+            Some(Action::Move(t)) => {
+                if let Some(id) = self.viewer.as_ref().map(|v| v.item.id.clone()) {
+                    self.move_items(ctx, vec![id], t);
+                }
+            }
+            Some(Action::Tag(t)) => self.tag_current(ctx, &[t], &[]),
+            Some(Action::Untag(t)) => self.tag_current(ctx, &[], &[t]),
+            Some(Action::SetCover) => {
+                if let (Some(album), Some(id)) = (item_album, self.viewer.as_ref().map(|v| v.item.id.clone())) {
+                    if self.op(|s| s.set_album_cover(&album, &id)) {
+                        self.toast("Cover set");
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Add/remove tags on the viewed item; it may drop out of a tag-filtered view.
+    pub(super) fn tag_current(&mut self, ctx: &egui::Context, add: &[String], remove: &[String]) {
+        let Some((id, pos)) = self.viewer.as_ref().map(|v| (v.item.id.clone(), v.pos)) else { return };
+        if self.op(|s| s.tag_items(std::slice::from_ref(&id), add, remove)) && !self.view.iter().any(|&i| self.items[i].id == id) {
+            self.after_removed_from_view(ctx, pos);
+        }
+    }
+
+    /// Play/pause, seek bar, time, volume, prev/next.
+    pub(super) fn ui_video_controls(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+        let Some(p) = &self.player else { return None };
+        let st = self.video;
+        let mut action = None;
+        ui.horizontal(|ui| {
+            if icon_button(ui, icon::PREV, "Previous (PgUp)").clicked() {
+                action = Some(Action::Step(-1));
+            }
+            let play = if st.paused { icon::PLAY } else { icon::PAUSE };
+            let btn = egui::Button::new(RichText::new(play).size(16.0).color(Color32::WHITE)).fill(ACCENT).corner_radius(18.0).min_size(vec2(38.0, 34.0));
+            if ui.add(btn).on_hover_text("Play / pause (Space)").clicked() {
+                p.toggle_pause();
+            }
+            if icon_button(ui, icon::NEXT, "Next (PgDn)").clicked() {
+                action = Some(Action::Step(1));
+            }
+            ui.add_space(6.0);
+
+            let shown = self.seek_drag.unwrap_or(st.pos);
+            ui.label(RichText::new(fmt_time(shown)).monospace().color(TEXT));
+
+            // Right side first so the seek bar takes what's left.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut vol = st.volume;
+                ui.spacing_mut().slider_width = 90.0;
+                if ui.add(egui::Slider::new(&mut vol, 0.0..=100.0).show_value(false)).changed() {
+                    p.set_volume(vol);
+                }
+                let vi = if st.muted || st.volume <= 0.0 { icon::MUTED } else { icon::VOLUME };
+                if icon_button(ui, vi, "Mute (M)").clicked() {
+                    p.toggle_mute();
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(fmt_time(st.duration)).monospace().color(MUTED));
+
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let dur = st.duration.max(0.01);
+                    let mut pos = shown.clamp(0.0, dur);
+                    ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(60.0);
+                    let r = ui.add(egui::Slider::new(&mut pos, 0.0..=dur).show_value(false).trailing_fill(true));
+                    if r.dragged() {
+                        self.seek_drag = Some(pos);
+                    }
+                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                        p.seek(pos);
+                        self.video.pos = pos;
+                        self.seek_drag = None;
+                    }
+                });
+            });
+        });
+        action
+    }
+}

@@ -1,0 +1,121 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod archive;
+mod config;
+mod crypto;
+mod fonts;
+#[cfg(windows)]
+mod games;
+mod importer;
+mod index;
+#[cfg(windows)]
+mod install;
+#[cfg(windows)]
+mod instance;
+mod library;
+mod loader;
+mod media;
+mod object;
+mod player;
+mod server;
+mod shared;
+mod thumbs;
+mod upload;
+mod vault;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Arc};
+
+use eframe::egui;
+
+use crate::shared::Shared;
+
+fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.iter().any(|a| a == "--uninstall") {
+            install::uninstall_interactive();
+            return Ok(());
+        }
+        if install::is_setup_exe() || args.iter().any(|a| a == "--install") {
+            return install::run_setup();
+        }
+    }
+    let stop = std::env::args().skip(1).any(|a| a == "--stop");
+
+    // One instance. Another `dpersonal` shows the running window (or stops it with --stop).
+    #[cfg(windows)]
+    let Some(instance) = instance::acquire() else {
+        instance::signal(stop);
+        return Ok(());
+    };
+    if stop {
+        return Ok(()); // nothing running
+    }
+
+    config::Config::migrate_legacy();
+    let shared = Arc::new(Shared::new());
+    let _ = shared.open_public(); // a broken index shows as the setup screen
+    shared::spawn_autolock(shared.clone());
+    let (tx, rx) = mpsc::channel::<bool>(); // true = show, false = stop
+    #[cfg(windows)]
+    {
+        let st = shared.clone();
+        instance.listen(move |sig| match sig {
+            instance::Signal::Show if st.window_open.load(Ordering::SeqCst) => st.focus_window(),
+            instance::Signal::Show => {
+                let _ = tx.send(true);
+            }
+            instance::Signal::Stop => {
+                st.quit.store(true, Ordering::SeqCst);
+                if st.window_open.load(Ordering::SeqCst) {
+                    st.close_window();
+                }
+                let _ = tx.send(false);
+            }
+        });
+    }
+    if shared.config.lock().unwrap().server_enabled {
+        let _ = server::start(&shared); // the error shows in Settings
+    }
+
+    // The window can be closed and reopened while the server keeps running.
+    loop {
+        shared.window_open.store(true, Ordering::SeqCst);
+        run_window(shared.clone())?;
+        shared.window_open.store(false, Ordering::SeqCst);
+        if shared.quit.load(Ordering::SeqCst) || !server::is_running() {
+            break;
+        }
+        // Background: wait for `dpersonal` (show) or `dpersonal --stop`.
+        match rx.recv() {
+            Ok(true) if !shared.quit.load(Ordering::SeqCst) => continue,
+            _ => break,
+        }
+    }
+    server::stop();
+    shared.lock();
+    Ok(())
+}
+
+fn run_window(shared: Arc<Shared>) -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("DPersonal")
+        .with_inner_size([1280.0, 820.0])
+        .with_min_inner_size([720.0, 500.0])
+        .with_drag_and_drop(true);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../icons/icon.png")) {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    eframe::run_native("DPersonal", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, shared)))))
+}

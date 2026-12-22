@@ -1,0 +1,187 @@
+//! Vault contents. Stored encrypted in index.bin.
+
+use serde::{Deserialize, Serialize};
+
+use crate::crypto;
+use crate::shared::now;
+
+pub const INDEX_VERSION: u32 = 2;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Image,
+    Video,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Item {
+    pub id: String,
+    pub name: String,
+    /// v1 only: source subfolder in Inbox.
+    #[serde(default)]
+    pub folder: String,
+    /// Album id; None = Unsorted.
+    #[serde(default)]
+    pub album: Option<String>,
+    /// Own tags; only used while Unsorted (albums carry their own tags).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub kind: Kind,
+    pub mime: String,
+    pub size: u64,
+    pub added: u64,
+    pub modified: u64,
+    pub sha256: String,
+    #[serde(default)]
+    pub thumb: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Album {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Item id used as cover; falls back to the newest item with a thumbnail.
+    #[serde(default)]
+    pub cover: Option<String>,
+    pub created: u64,
+}
+
+/// A game stored in its own VeraCrypt container (object file `id`).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Game {
+    pub id: String,
+    pub name: String,
+    /// Main exe, relative to the container root.
+    pub exe: String,
+    /// All exes in the game, for changing the main one.
+    #[serde(default)]
+    pub exes: Vec<String>,
+    /// Container size / size of the game files.
+    pub size: u64,
+    pub content: u64,
+    pub added: u64,
+    #[serde(default)]
+    pub last_played: Option<u64>,
+    /// Fixed drive letter (some games store absolute paths). Assigned on add / first mount.
+    #[serde(default)]
+    pub letter: Option<char>,
+    /// Game tags (separate from album/media tags).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Encrypted image objects: chosen cover (JPEG), exe icon (PNG).
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Index {
+    pub version: u32,
+    #[serde(default)]
+    pub albums: Vec<Album>,
+    pub items: Vec<Item>,
+    #[serde(default)]
+    pub games: Vec<Game>,
+}
+
+/// "#Beach  Trip" → "beach trip". None if empty.
+pub fn normalize_tag(s: &str) -> Option<String> {
+    let t = s.trim().trim_start_matches('#').split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    (!t.is_empty()).then_some(t)
+}
+
+impl Index {
+    pub fn new() -> Self {
+        Self { version: INDEX_VERSION, albums: Vec::new(), items: Vec::new(), games: Vec::new() }
+    }
+
+    pub fn album(&self, id: &str) -> Option<&Album> {
+        self.albums.iter().find(|a| a.id == id)
+    }
+
+    pub fn album_mut(&mut self, id: &str) -> Option<&mut Album> {
+        self.albums.iter_mut().find(|a| a.id == id)
+    }
+
+    pub fn album_by_name(&self, name: &str) -> Option<&Album> {
+        let n = name.trim().to_lowercase();
+        self.albums.iter().find(|a| a.name.to_lowercase() == n)
+    }
+
+    /// Album id for a name (case-insensitive), created if missing.
+    pub fn ensure_album(&mut self, name: &str) -> String {
+        if let Some(a) = self.album_by_name(name) {
+            return a.id.clone();
+        }
+        let id = crypto::random_id();
+        self.albums.push(Album { id: id.clone(), name: name.trim().to_string(), tags: Vec::new(), cover: None, created: now() });
+        id
+    }
+
+    /// Album for an old (v1) Inbox subfolder: top-level folder name.
+    fn album_for_folder(&mut self, folder: &str) -> Option<String> {
+        let top = folder.split('/').next().unwrap_or("").trim();
+        (!top.is_empty()).then(|| self.ensure_album(top))
+    }
+
+    /// Upgrade older indexes. Returns true if anything changed.
+    pub fn migrate(&mut self) -> bool {
+        if self.version >= INDEX_VERSION {
+            return false;
+        }
+        let folders: Vec<(usize, String)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| it.album.is_none() && !it.folder.is_empty())
+            .map(|(i, it)| (i, it.folder.clone()))
+            .collect();
+        for (i, folder) in folders {
+            self.items[i].album = self.album_for_folder(&folder);
+        }
+        self.version = INDEX_VERSION;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tags_and_album_names() {
+        assert_eq!(normalize_tag("  #Road   Trip "), Some("road trip".into()));
+        assert_eq!(normalize_tag(" # "), None);
+        let mut idx = Index::new();
+        let a = idx.ensure_album("Bali");
+        assert_eq!(idx.ensure_album(" bali "), a);
+        assert_eq!(idx.albums.len(), 1);
+        assert_eq!(idx.album_for_folder(""), None);
+    }
+
+    #[test]
+    fn items_without_tags_field_still_load() {
+        let json = r#"{"version":2,"albums":[],"items":[
+            {"id":"a","name":"1.jpg","kind":"image","mime":"image/jpeg","size":1,"added":0,"modified":0,"sha256":""}]}"#;
+        let idx: Index = serde_json::from_str(json).unwrap();
+        assert!(idx.items[0].tags.is_empty());
+    }
+
+    #[test]
+    fn migrate_v1_folders_to_albums() {
+        let json = r#"{"version":1,"items":[
+            {"id":"a","name":"1.jpg","folder":"Bali/Day 1","kind":"image","mime":"image/jpeg","size":1,"added":0,"modified":0,"sha256":""},
+            {"id":"b","name":"2.jpg","folder":"","kind":"image","mime":"image/jpeg","size":1,"added":0,"modified":0,"sha256":""}]}"#;
+        let mut idx: Index = serde_json::from_str(json).unwrap();
+        assert!(idx.migrate());
+        assert!(!idx.migrate());
+        assert_eq!(idx.albums.len(), 1);
+        assert_eq!(idx.albums[0].name, "Bali");
+        assert_eq!(idx.items[0].album.as_deref(), Some(idx.albums[0].id.as_str()));
+        assert_eq!(idx.items[1].album, None);
+    }
+}

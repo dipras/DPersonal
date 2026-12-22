@@ -1,0 +1,92 @@
+//! App settings, stored at %APPDATA%\DPersonal\config.json.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Config {
+    /// Public library folder. The private vault lives hidden inside it (see `PRIVATE_DIR`).
+    pub library_path: PathBuf,
+    /// Old standalone vault location; moved into the library on setup.
+    pub vault_path: PathBuf,
+    pub delete_after_import: bool,
+    pub auto_lock_minutes: u32,
+    /// Tag filter: true = must have all selected tags, false = any of them.
+    pub tag_match_all: bool,
+    /// Same, for the game tag filter.
+    pub game_tag_match_all: bool,
+    /// Phone access over the LAN (HTTPS). Keeps running in the background when the window is closed.
+    pub server_enabled: bool,
+    pub server_port: u16,
+}
+
+fn env_dir(var: &str) -> PathBuf {
+    std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            library_path: env_dir("USERPROFILE").join("DPersonal Library"),
+            // Default location of standalone vaults before 1.0 (moved into the library on setup).
+            vault_path: env_dir("USERPROFILE").join("DPersonelVault"),
+            delete_after_import: true,
+            auto_lock_minutes: 10,
+            tag_match_all: true,
+            game_tag_match_all: true,
+            server_enabled: false,
+            server_port: 8443,
+        }
+    }
+}
+
+/// Private vault folder inside the library (Hidden + System).
+pub const PRIVATE_DIR: &str = ".cache";
+
+impl Config {
+    pub fn private_path(&self) -> PathBuf {
+        self.library_path.join(PRIVATE_DIR)
+    }
+
+    pub fn default_path() -> PathBuf {
+        env_dir("APPDATA").join("DPersonal").join("config.json")
+    }
+
+    /// Folder of config.json (also holds the server certificate).
+    pub fn dir() -> PathBuf {
+        env_dir("APPDATA").join("DPersonal")
+    }
+
+    /// The app was called DPersonel before 1.0: move its settings folder (config + certificate) once.
+    pub fn migrate_legacy() {
+        let (old, new) = (env_dir("APPDATA").join("DPersonel"), Self::dir());
+        if new.exists() || !old.join("config.json").is_file() {
+            return;
+        }
+        if fs::rename(&old, &new).is_err() {
+            // Copy what matters if the folder can't be renamed (in use).
+            let _ = fs::create_dir_all(&new);
+            for f in ["config.json", "server-cert.pem", "server-key.pem"] {
+                let _ = fs::copy(old.join(f), new.join(f));
+            }
+        }
+    }
+
+    pub fn load(path: &Path) -> Self {
+        fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(path, serde_json::to_vec_pretty(self)?)?;
+        Ok(())
+    }
+}

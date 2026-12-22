@@ -1,0 +1,450 @@
+//! egui UI. App state lives here; each screen is its own file (auth, albums, album, viewer, game_list, settings, …).
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, PointerButton, Rect, RichText, Sense, Stroke,
+    TextureHandle,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use zeroize::Zeroize;
+
+use crate::fonts::{self, icon};
+use crate::games::{self, MountState, Scan};
+use crate::importer;
+use crate::index::{normalize_tag, Album, Game, Item, Kind};
+use crate::loader::{Done, Loader};
+use crate::player::{Player, PlayerEvent, VideoState};
+use crate::shared::{Session, Shared};
+use crate::thumbs;
+use crate::vault::Vault;
+
+mod album;
+mod albums;
+mod auth;
+mod data;
+mod dialogs;
+mod game_list;
+mod import;
+mod settings;
+mod shell;
+mod theme;
+mod viewer;
+mod widgets;
+
+use theme::*;
+use widgets::*;
+
+// ------------------------------------------------------------ state
+
+#[derive(PartialEq, Clone, Copy)]
+enum Screen {
+    Setup,
+    Login,
+    Gallery,
+}
+
+/// Albums home, the contents of one album (None = Unsorted), or games.
+#[derive(PartialEq, Clone)]
+enum Place {
+    Albums,
+    Album(Option<String>),
+    Games,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Tab {
+    Library,
+    Private,
+    Games,
+}
+
+/// Hidden private unlock (or first-time create).
+#[derive(Default)]
+struct PrivatePrompt {
+    create: bool,
+    pw1: String,
+    pw2: String,
+    msg: String,
+    task: Option<Task>,
+}
+
+enum GameDialog {
+    Scanning(Receiver<Result<Scan, String>>),
+    Add { scan: Scan, name: String, exe: usize, cover: Option<PathBuf>, err: String },
+    Edit {
+        id: String,
+        name: String,
+        exes: Vec<String>,
+        exe: usize,
+        letters: Vec<(char, bool)>,
+        letter: char,
+        tags: Vec<String>,
+        tag_input: String,
+        err: String,
+    },
+    Delete { id: String, name: String },
+}
+
+enum GameAct {
+    Play(Game),
+    Stop(String),
+    Browse(Game),
+    Edit(Game),
+    Delete(Game),
+    SetCover(String),
+    RemoveCover(String),
+    Tag(Game, String),
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Filter {
+    All,
+    Image,
+    Video,
+}
+
+struct AlbumCard {
+    id: Option<String>,
+    name: String,
+    tags: Vec<String>,
+    photos: usize,
+    videos: usize,
+    /// Thumbnail object id of the cover.
+    cover: Option<String>,
+    latest: u64,
+}
+
+enum Content {
+    Loading,
+    Image(TextureHandle),
+    /// Shown by mpv (videos, or images we can't decode).
+    Mpv,
+    Failed(String),
+}
+
+struct Viewer {
+    pos: usize,
+    item: Item,
+    content: Content,
+    delete_armed: Option<Instant>,
+    loaded_at: Option<Instant>,
+    thumb_requested: bool,
+}
+
+enum MoveTarget {
+    To(Option<String>),
+    New(String),
+}
+
+enum Action {
+    Close,
+    Step(i32),
+    ToggleFullscreen,
+    Delete,
+    Move(MoveTarget),
+    SetCover,
+    Tag(String),
+    Untag(String),
+}
+
+enum SelAction {
+    Move(MoveTarget),
+    Delete,
+    Tag(String),
+    Untag(String),
+}
+
+enum Dialog {
+    NewAlbum { name: String, err: String },
+    Rename { id: String, name: String, err: String },
+    DeleteAlbum { id: String, name: String },
+}
+
+enum TileClick {
+    Plain(usize),
+    Toggle(usize),
+    Range(usize),
+}
+
+type Task = Receiver<Result<(), String>>;
+
+struct SettingsForm {
+    auto_lock: u32,
+    delete_after: bool,
+    port: u16,
+    /// Change the library (public) password instead of the private one.
+    public_pw: bool,
+    old: String,
+    new1: String,
+    new2: String,
+    msg: String,
+    ok: bool,
+    task: Option<Task>,
+}
+
+pub struct App {
+    shared: Arc<Shared>,
+    screen: Screen,
+    hwnd: Option<isize>,
+
+    // setup / unlock
+    path: String,
+    pw1: String,
+    pw2: String,
+    msg: String,
+    msg_ok: bool,
+    task: Option<Task>,
+    move_old: bool,
+
+    // private space
+    in_private: bool,
+    private_prompt: Option<PrivatePrompt>,
+    title_clicks: Vec<Instant>,
+
+    // data
+    items: Vec<Item>,
+    albums: Vec<Album>,
+    album_ids: HashSet<String>,
+    index_version: u64,
+
+    // albums home
+    place: Place,
+    cards: Vec<AlbumCard>,
+    card_view: Vec<usize>,
+    album_query: String,
+    /// Tag filter (home and Unsorted): included / excluded tags, all-vs-any.
+    tag_inc: BTreeSet<String>,
+    tag_exc: BTreeSet<String>,
+    match_all: bool,
+    all_tags: Vec<String>,
+    unsorted_tags: Vec<String>,
+    item_tag_input: String,
+
+    // games
+    games: Vec<Game>,
+    game_dialog: Option<GameDialog>,
+    game_query: String,
+    vc_ok: bool,
+    /// Game tags (own list and filter, separate from media tags).
+    game_tags: Vec<String>,
+    game_tag_inc: BTreeSet<String>,
+    game_tag_exc: BTreeSet<String>,
+    game_match_all: bool,
+    game_tag_input: String,
+
+    // album contents
+    filter: Filter,
+    query: String,
+    view: Vec<usize>,
+    counts: (usize, usize),
+    selected: HashSet<String>,
+    anchor: Option<usize>,
+    delete_sel_armed: Option<Instant>,
+    tag_input: String,
+    new_album_name: String,
+
+    // thumbnails
+    textures: HashMap<String, (TextureHandle, u64)>,
+    pending: HashSet<String>,
+    failed: HashSet<String>,
+    frame_no: u64,
+    loader: Loader,
+    max_texture: u32,
+
+    // viewer
+    viewer: Option<Viewer>,
+    fullscreen: bool,
+    player: Option<Player>,
+    player_error: Option<String>,
+    last_play_check: Instant,
+    video: VideoState,
+    seek_drag: Option<f64>,
+
+    dialog: Option<Dialog>,
+    settings: Option<SettingsForm>,
+    toast: Option<(String, Instant)>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>) -> Self {
+        style(&cc.egui_ctx);
+        shared.set_ctx(cc.egui_ctx.clone());
+
+        let lib = shared.library();
+        let screen = if lib.exists() { Screen::Login } else { Screen::Setup };
+        shared.desktop_private.store(false, Ordering::SeqCst);
+        let max_texture = cc.egui_ctx.input(|i| i.max_texture_side).min(8192) as u32;
+        let (match_all, game_match_all) = {
+            let c = shared.config.lock().unwrap();
+            (c.tag_match_all, c.game_tag_match_all)
+        };
+        let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 6);
+
+        Self {
+            loader: Loader::new(shared.clone(), workers),
+            path: lib.root.display().to_string(),
+            shared,
+            screen,
+            hwnd: None,
+            pw1: String::new(),
+            pw2: String::new(),
+            msg: String::new(),
+            msg_ok: false,
+            task: None,
+            move_old: true,
+            in_private: false,
+            private_prompt: None,
+            title_clicks: Vec::new(),
+            items: Vec::new(),
+            albums: Vec::new(),
+            album_ids: HashSet::new(),
+            index_version: u64::MAX,
+            place: Place::Albums,
+            cards: Vec::new(),
+            card_view: Vec::new(),
+            album_query: String::new(),
+            tag_inc: BTreeSet::new(),
+            tag_exc: BTreeSet::new(),
+            match_all,
+            all_tags: Vec::new(),
+            unsorted_tags: Vec::new(),
+            item_tag_input: String::new(),
+            games: Vec::new(),
+            game_dialog: None,
+            game_query: String::new(),
+            vc_ok: false,
+            game_tags: Vec::new(),
+            game_tag_inc: BTreeSet::new(),
+            game_tag_exc: BTreeSet::new(),
+            game_match_all,
+            game_tag_input: String::new(),
+            filter: Filter::All,
+            query: String::new(),
+            view: Vec::new(),
+            counts: (0, 0),
+            selected: HashSet::new(),
+            anchor: None,
+            delete_sel_armed: None,
+            tag_input: String::new(),
+            new_album_name: String::new(),
+            textures: HashMap::new(),
+            pending: HashSet::new(),
+            failed: HashSet::new(),
+            frame_no: 0,
+            max_texture,
+            viewer: None,
+            fullscreen: false,
+            player: None,
+            player_error: None,
+            last_play_check: Instant::now(),
+            video: VideoState::default(),
+            seek_drag: None,
+            dialog: None,
+            settings: None,
+            toast: None,
+        }
+    }
+
+    fn set_msg(&mut self, text: impl Into<String>, ok: bool) {
+        self.msg = text.into();
+        self.msg_ok = ok;
+    }
+
+    fn toast(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), Instant::now()));
+    }
+
+    // ------------------------------------------------------------ background polling
+
+    fn poll_loader(&mut self, ctx: &egui::Context) {
+        while let Ok(done) = self.loader.rx.try_recv() {
+            match done {
+                Done::Thumb(tid, Some(img)) => {
+                    self.pending.remove(&tid);
+                    let tex = ctx.load_texture(format!("t{tid}"), img, egui::TextureOptions::LINEAR);
+                    self.textures.insert(tid, (tex, self.frame_no));
+                }
+                Done::Thumb(tid, None) => {
+                    self.pending.remove(&tid);
+                    self.failed.insert(tid);
+                }
+                Done::Full(id, res) => {
+                    let Some(v) = &mut self.viewer else { continue };
+                    if v.item.id != id || !matches!(v.content, Content::Loading) {
+                        continue;
+                    }
+                    match res {
+                        Ok(img) => {
+                            v.content = Content::Image(ctx.load_texture(format!("f{id}"), img, egui::TextureOptions::LINEAR));
+                        }
+                        // HEIC, AVIF etc. → let mpv try.
+                        Err(_) => self.show_in_mpv(),
+                    }
+                }
+            }
+        }
+        if self.textures.len() > 1200 {
+            let cutoff = self.frame_no.saturating_sub(300);
+            self.textures.retain(|_, (_, f)| *f >= cutoff);
+        }
+    }
+
+    fn poll_task(task: &mut Option<Task>) -> Option<Result<(), String>> {
+        let res = task.as_ref()?.try_recv().ok()?;
+        *task = None;
+        Some(res)
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.frame_no += 1;
+        if self.hwnd.is_none() {
+            if let Ok(h) = frame.window_handle() {
+                if let RawWindowHandle::Win32(w) = h.as_raw() {
+                    self.hwnd = Some(w.hwnd.get());
+                }
+            }
+        }
+
+        if ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving()) {
+            self.shared.touch();
+        }
+
+        if self.in_private && self.shared.private().is_none() {
+            self.lock_now(ctx, "Private locked.");
+        }
+
+        self.poll_player(ctx);
+        self.poll_loader(ctx);
+        let msgs: Vec<String> = self.shared.game_msgs.lock().unwrap().drain(..).collect();
+        if let Some(m) = msgs.into_iter().last() {
+            self.toast(m);
+        }
+
+        match self.screen {
+            Screen::Setup => self.ui_setup(ctx),
+            Screen::Login => self.ui_login(ctx),
+            Screen::Gallery => self.ui_gallery(ctx),
+        }
+        if self.screen == Screen::Gallery {
+            self.handle_drop(ctx);
+        }
+
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.player = None;
+        self.shared.window_open.store(false, Ordering::SeqCst);
+        // Closing the window locks the private vault and logs the desktop out.
+        self.shared.lock();
+        self.shared.desktop_authed.store(false, Ordering::SeqCst);
+    }
+}

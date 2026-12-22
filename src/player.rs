@@ -1,0 +1,830 @@
+//! Video player on libmpv, loaded at runtime from libmpv-2.dll.
+//!
+//! - mpv renders into a child HWND inside the app window (`wid`).
+//! - Media is read through a custom `vault://<id>` stream: chunks are decrypted in memory
+//!   on demand. No plaintext on disk, no network port.
+
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{anyhow, bail, Context, Result};
+use libloading::Library;
+
+use crate::object::ObjectReader;
+use crate::shared::{Session, Shared};
+
+// ---------------------------------------------------------------- libmpv FFI
+
+const MPV_EVENT_SHUTDOWN: c_int = 1;
+const MPV_EVENT_END_FILE: c_int = 7;
+const MPV_EVENT_FILE_LOADED: c_int = 8;
+const MPV_EVENT_CLIENT_MESSAGE: c_int = 16;
+const MPV_END_FILE_REASON_ERROR: c_int = 4;
+const MPV_ERROR_LOADING_FAILED: c_int = -13;
+const MPV_ERROR_UNSUPPORTED: i64 = -18;
+const MPV_ERROR_GENERIC: i64 = -20;
+const MPV_FORMAT_STRING: c_int = 1;
+const MPV_FORMAT_INT64: c_int = 4;
+const MPV_FORMAT_NODE_MAP: c_int = 8;
+const MPV_FORMAT_BYTE_ARRAY: c_int = 9;
+
+#[repr(C)]
+struct MpvEvent {
+    event_id: c_int,
+    error: c_int,
+    reply_userdata: u64,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct MpvEventClientMessage {
+    num_args: c_int,
+    args: *const *const c_char,
+}
+
+#[repr(C)]
+struct MpvEventEndFile {
+    reason: c_int,
+    error: c_int,
+}
+
+type ReadFn = unsafe extern "C" fn(*mut c_void, *mut c_char, u64) -> i64;
+type SeekFn = unsafe extern "C" fn(*mut c_void, i64) -> i64;
+type SizeFn = unsafe extern "C" fn(*mut c_void) -> i64;
+type CloseFn = unsafe extern "C" fn(*mut c_void);
+type CancelFn = unsafe extern "C" fn(*mut c_void);
+type OpenFn = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut StreamCbInfo) -> c_int;
+
+#[repr(C)]
+struct StreamCbInfo {
+    cookie: *mut c_void,
+    read_fn: Option<ReadFn>,
+    seek_fn: Option<SeekFn>,
+    size_fn: Option<SizeFn>,
+    close_fn: Option<CloseFn>,
+    cancel_fn: Option<CancelFn>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union NodeU {
+    string: *mut c_char,
+    flag: c_int,
+    int64: i64,
+    double: f64,
+    list: *mut NodeList,
+    ba: *mut ByteArray,
+}
+
+#[repr(C)]
+struct Node {
+    u: NodeU,
+    format: c_int,
+}
+
+#[repr(C)]
+struct NodeList {
+    num: c_int,
+    values: *mut Node,
+    keys: *mut *mut c_char,
+}
+
+#[repr(C)]
+struct ByteArray {
+    data: *mut c_void,
+    size: usize,
+}
+
+struct Api {
+    _lib: Library,
+    create: unsafe extern "C" fn() -> *mut c_void,
+    initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
+    set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
+    command: unsafe extern "C" fn(*mut c_void, *mut *const c_char) -> c_int,
+    command_ret: unsafe extern "C" fn(*mut c_void, *mut *const c_char, *mut Node) -> c_int,
+    free_node_contents: unsafe extern "C" fn(*mut Node),
+    get_property_string: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char,
+    free: unsafe extern "C" fn(*mut c_void),
+    wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *mut MpvEvent,
+    terminate_destroy: unsafe extern "C" fn(*mut c_void),
+    stream_cb_add_ro: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void, OpenFn) -> c_int,
+    error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+}
+
+unsafe fn sym<T: Copy>(lib: &Library, name: &str) -> Result<T> {
+    let s: libloading::Symbol<T> = lib.get(name.as_bytes()).with_context(|| format!("{name} missing from libmpv"))?;
+    Ok(*s)
+}
+
+fn dll_candidates() -> Vec<PathBuf> {
+    let names = ["libmpv-2.dll", "mpv-2.dll", "mpv-1.dll"];
+    let mut dirs = Vec::new();
+    if let Some(d) = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())) {
+        dirs.push(d.join("mpv"));
+        dirs.push(d.clone());
+    }
+    if let Ok(d) = std::env::current_dir() {
+        dirs.push(d.join("lib"));
+        dirs.push(d);
+    }
+    dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).collect()
+}
+
+impl Api {
+    fn load() -> Result<Self> {
+        let path = dll_candidates()
+            .into_iter()
+            .find(|p| p.is_file())
+            .ok_or_else(|| anyhow!("libmpv-2.dll not found (put it next to the exe)"))?;
+        // SAFETY: loading libmpv; signatures follow client.h / stream_cb.h.
+        unsafe {
+            let lib = Library::new(&path).with_context(|| format!("can't load {}", path.display()))?;
+            Ok(Self {
+                create: sym(&lib, "mpv_create")?,
+                initialize: sym(&lib, "mpv_initialize")?,
+                set_option_string: sym(&lib, "mpv_set_option_string")?,
+                command: sym(&lib, "mpv_command")?,
+                command_ret: sym(&lib, "mpv_command_ret")?,
+                free_node_contents: sym(&lib, "mpv_free_node_contents")?,
+                get_property_string: sym(&lib, "mpv_get_property_string")?,
+                free: sym(&lib, "mpv_free")?,
+                wait_event: sym(&lib, "mpv_wait_event")?,
+                terminate_destroy: sym(&lib, "mpv_terminate_destroy")?,
+                stream_cb_add_ro: sym(&lib, "mpv_stream_cb_add_ro")?,
+                error_string: sym(&lib, "mpv_error_string")?,
+                _lib: lib,
+            })
+        }
+    }
+
+    fn err(&self, code: c_int) -> String {
+        unsafe { CStr::from_ptr((self.error_string)(code)).to_string_lossy().into_owned() }
+    }
+}
+
+// ---------------------------------------------------------------- handle
+
+struct Inner {
+    api: Api,
+    handle: *mut c_void,
+    /// False once the handle is destroyed. Every mpv call holds this lock.
+    alive: Mutex<bool>,
+}
+
+// SAFETY: the libmpv client API is thread-safe, except mpv_wait_event (event thread only)
+// and mpv_terminate_destroy (guarded by `alive`).
+unsafe impl Send for Inner {}
+unsafe impl Sync for Inner {}
+
+impl Inner {
+    fn command(&self, args: &[&str]) -> Result<()> {
+        let alive = self.alive.lock().unwrap();
+        if !*alive {
+            bail!("player stopped");
+        }
+        let cs: Vec<CString> = args.iter().map(|a| CString::new(*a).unwrap()).collect();
+        let mut ptrs: Vec<*const c_char> = cs.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+        let rc = unsafe { (self.api.command)(self.handle, ptrs.as_mut_ptr()) };
+        if rc < 0 {
+            bail!("mpv {}: {}", args.first().unwrap_or(&""), self.api.err(rc));
+        }
+        Ok(())
+    }
+
+    fn get_string(&self, name: &str) -> Option<String> {
+        let alive = self.alive.lock().unwrap();
+        if !*alive {
+            return None;
+        }
+        let n = CString::new(name).ok()?;
+        unsafe {
+            let p = (self.api.get_property_string)(self.handle, n.as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (self.api.free)(p as *mut c_void);
+            Some(s)
+        }
+    }
+
+    /// Current video frame as RGB (w, h, data). Nothing touches disk.
+    fn screenshot_rgb(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let alive = self.alive.lock().unwrap();
+        if !*alive {
+            return None;
+        }
+        let a = [CString::new("screenshot-raw").unwrap(), CString::new("video").unwrap()];
+        let mut ptrs = [a[0].as_ptr(), a[1].as_ptr(), std::ptr::null()];
+        unsafe {
+            let mut node: Node = std::mem::zeroed();
+            if (self.api.command_ret)(self.handle, ptrs.as_mut_ptr(), &mut node) < 0 {
+                return None;
+            }
+            let res = parse_screenshot(&node);
+            (self.api.free_node_contents)(&mut node);
+            res
+        }
+    }
+}
+
+unsafe fn parse_screenshot(node: &Node) -> Option<(u32, u32, Vec<u8>)> {
+    if node.format != MPV_FORMAT_NODE_MAP || node.u.list.is_null() {
+        return None;
+    }
+    let list = &*node.u.list;
+    let (mut w, mut h, mut stride) = (0i64, 0i64, 0i64);
+    let mut format = String::new();
+    let mut data: &[u8] = &[];
+    for i in 0..list.num.max(0) as usize {
+        let key = CStr::from_ptr(*list.keys.add(i)).to_string_lossy();
+        let v = &*list.values.add(i);
+        match (key.as_ref(), v.format) {
+            ("w", MPV_FORMAT_INT64) => w = v.u.int64,
+            ("h", MPV_FORMAT_INT64) => h = v.u.int64,
+            ("stride", MPV_FORMAT_INT64) => stride = v.u.int64,
+            ("format", MPV_FORMAT_STRING) => format = CStr::from_ptr(v.u.string).to_string_lossy().into_owned(),
+            ("data", MPV_FORMAT_BYTE_ARRAY) if !v.u.ba.is_null() => {
+                let ba = &*v.u.ba;
+                data = std::slice::from_raw_parts(ba.data as *const u8, ba.size);
+            }
+            _ => {}
+        }
+    }
+    if w <= 0 || h <= 0 || stride < w * 4 || format != "bgr0" || (data.len() as i64) < stride * h {
+        return None;
+    }
+    let (w, h, stride) = (w as usize, h as usize, stride as usize);
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        let row = &data[y * stride..y * stride + w * 4];
+        for px in row.chunks_exact(4) {
+            rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+        }
+    }
+    Some((w as u32, h as u32, rgb))
+}
+
+/// Handle usable from other threads (e.g. grabbing a thumbnail).
+#[derive(Clone)]
+pub struct PlayerHandle(Arc<Inner>);
+
+impl PlayerHandle {
+    pub fn screenshot_rgb(&self) -> Option<(u32, u32, Vec<u8>)> {
+        self.0.screenshot_rgb()
+    }
+}
+
+// ---------------------------------------------------------------- vault:// stream
+
+struct VaultStream {
+    shared: &'static Shared,
+    sess: Arc<Session>,
+    reader: ObjectReader,
+    pos: u64,
+    cache: Option<(u64, Vec<u8>)>,
+}
+
+impl VaultStream {
+    fn read(&mut self, out: &mut [u8]) -> i64 {
+        // Vault locked: stop reading.
+        if !self.shared.is_current(&self.sess) {
+            return -1;
+        }
+        let len = self.reader.len();
+        if self.pos >= len || out.is_empty() {
+            return 0;
+        }
+        let cs = self.reader.chunk_size();
+        let ci = self.pos / cs;
+        if self.cache.as_ref().map(|c| c.0) != Some(ci) {
+            match self.reader.read_chunk(ci) {
+                Ok(d) => self.cache = Some((ci, d)),
+                Err(_) => return -1,
+            }
+        }
+        let data = &self.cache.as_ref().unwrap().1;
+        let off = (self.pos - ci * cs) as usize;
+        let k = (data.len() - off).min(out.len());
+        out[..k].copy_from_slice(&data[off..off + k]);
+        self.pos += k as u64;
+        k as i64
+    }
+}
+
+unsafe extern "C" fn stream_open(user: *mut c_void, uri: *mut c_char, info: *mut StreamCbInfo) -> c_int {
+    let res = catch_unwind(AssertUnwindSafe(|| -> Option<Box<VaultStream>> {
+        let shared: &'static Shared = &*(user as *const Shared);
+        let uri = CStr::from_ptr(uri).to_string_lossy().into_owned();
+        let id = uri.strip_prefix("vault://")?.trim_end_matches('/').to_string();
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let sess = shared.session()?;
+        sess.find(&id)?;
+        let reader = ObjectReader::open(sess.key(), &id, &sess.vault.object_path(&id)).ok()?;
+        Some(Box::new(VaultStream { shared, sess, reader, pos: 0, cache: None }))
+    }));
+    match res {
+        Ok(Some(stream)) => {
+            let info = &mut *info;
+            info.cookie = Box::into_raw(stream) as *mut c_void;
+            info.read_fn = Some(stream_read);
+            info.seek_fn = Some(stream_seek);
+            info.size_fn = Some(stream_size);
+            info.close_fn = Some(stream_close);
+            info.cancel_fn = None;
+            0
+        }
+        _ => MPV_ERROR_LOADING_FAILED,
+    }
+}
+
+unsafe extern "C" fn stream_read(cookie: *mut c_void, buf: *mut c_char, n: u64) -> i64 {
+    let s = &mut *(cookie as *mut VaultStream);
+    let out = std::slice::from_raw_parts_mut(buf as *mut u8, n as usize);
+    catch_unwind(AssertUnwindSafe(|| s.read(out))).unwrap_or(-1)
+}
+
+unsafe extern "C" fn stream_seek(cookie: *mut c_void, offset: i64) -> i64 {
+    let s = &mut *(cookie as *mut VaultStream);
+    if offset < 0 || offset as u64 > s.reader.len() {
+        return MPV_ERROR_GENERIC;
+    }
+    s.pos = offset as u64;
+    offset
+}
+
+unsafe extern "C" fn stream_size(cookie: *mut c_void) -> i64 {
+    let s = &*(cookie as *const VaultStream);
+    i64::try_from(s.reader.len()).unwrap_or(MPV_ERROR_UNSUPPORTED)
+}
+
+unsafe extern "C" fn stream_close(cookie: *mut c_void) {
+    drop(Box::from_raw(cookie as *mut VaultStream));
+}
+
+// ---------------------------------------------------------------- child window (Win32)
+
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    pub fn create_child(parent: isize) -> isize {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        unsafe {
+            // Keep the main window's GL output from painting over the video.
+            let style = GetWindowLongPtrW(parent as *mut c_void, GWL_STYLE);
+            SetWindowLongPtrW(parent as *mut c_void, GWL_STYLE, style | WS_CLIPCHILDREN as isize);
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_CLIPSIBLINGS,
+                0,
+                0,
+                1,
+                1,
+                parent as *mut c_void,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            ) as isize
+        }
+    }
+
+    pub fn place(child: isize, x: i32, y: i32, w: i32, h: i32) {
+        unsafe {
+            SetWindowPos(
+                child as *mut c_void,
+                std::ptr::null_mut(),
+                x,
+                y,
+                w.max(1),
+                h.max(1),
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            );
+        }
+    }
+
+    pub fn hide(child: isize, parent: isize) {
+        unsafe {
+            ShowWindow(child as *mut c_void, SW_HIDE);
+            SetFocus(parent as *mut c_void);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Player
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlayerEvent {
+    Close,
+    Next,
+    Prev,
+    Fullscreen,
+    FileLoaded,
+    EndFileError,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VideoState {
+    pub paused: bool,
+    pub pos: f64,
+    pub duration: f64,
+    pub volume: f64,
+    pub muted: bool,
+}
+
+pub struct Player {
+    inner: Arc<Inner>,
+    parent: isize,
+    child: isize,
+    visible: bool,
+    last_rect: [i32; 4],
+    pub events: Receiver<PlayerEvent>,
+}
+
+impl Player {
+    pub fn new(parent_hwnd: isize, shared: Arc<Shared>) -> Result<Self> {
+        let api = Api::load()?;
+        #[cfg(windows)]
+        let child = win::create_child(parent_hwnd);
+        #[cfg(not(windows))]
+        let child: isize = 0;
+        if child == 0 {
+            bail!("can't create video window");
+        }
+
+        let handle = unsafe { (api.create)() };
+        if handle.is_null() {
+            bail!("mpv_create failed");
+        }
+        let wid = child.to_string();
+        let options: &[(&str, &str)] = &[
+            ("config", "no"), // ignore the user's mpv.conf
+            ("terminal", "no"),
+            ("wid", &wid),
+            ("hwdec", "auto-safe"),
+            ("keep-open", "yes"),
+            ("idle", "yes"),
+            ("force-window", "yes"),
+            ("osc", "no"), // controls are drawn by the app
+            ("input-default-bindings", "yes"),
+            ("input-vo-keyboard", "yes"),
+            ("ytdl", "no"),
+            ("load-scripts", "no"),
+            ("resume-playback", "no"),
+            ("save-position-on-quit", "no"),
+            ("cache", "yes"),
+            ("cache-on-disk", "no"), // RAM only
+            ("demuxer-max-bytes", "256MiB"),
+            ("demuxer-max-back-bytes", "64MiB"),
+            ("image-display-duration", "inf"),
+        ];
+        for (k, v) in options {
+            let (k, v) = (CString::new(*k)?, CString::new(*v)?);
+            unsafe { (api.set_option_string)(handle, k.as_ptr(), v.as_ptr()) };
+        }
+        let rc = unsafe { (api.initialize)(handle) };
+        if rc < 0 {
+            let msg = api.err(rc);
+            unsafe { (api.terminate_destroy)(handle) };
+            bail!("mpv_initialize failed: {msg}");
+        }
+
+        // Register vault://. The Shared pointer is leaked on purpose (lives for the app's lifetime).
+        let proto = CString::new("vault")?;
+        let notifier = shared.clone();
+        let user = Arc::into_raw(shared) as *mut c_void;
+        let rc = unsafe { (api.stream_cb_add_ro)(handle, proto.as_ptr(), user, stream_open) };
+        if rc < 0 {
+            let msg = api.err(rc);
+            unsafe { (api.terminate_destroy)(handle) };
+            bail!("can't register vault:// ({msg})");
+        }
+
+        let inner = Arc::new(Inner { api, handle, alive: Mutex::new(true) });
+
+        // Screenshots disabled: they would write plaintext to disk.
+        let binds: &[(&str, &str)] = &[
+            ("ESC", "script-message dp-close"),
+            ("q", "script-message dp-close"),
+            ("Q", "script-message dp-close"),
+            ("ctrl+w", "script-message dp-close"),
+            ("CLOSE_WIN", "script-message dp-close"),
+            ("f", "script-message dp-fullscreen"),
+            ("MBTN_LEFT", "script-message dp-prev"),
+            ("MBTN_RIGHT", "script-message dp-next"),
+            ("MBTN_LEFT_DBL", "ignore"),
+            ("MBTN_RIGHT_DBL", "ignore"),
+            ("MBTN_BACK", "script-message dp-prev"),
+            ("MBTN_FORWARD", "script-message dp-next"),
+            ("MBTN_MID", "cycle pause"),
+            ("PGDWN", "script-message dp-next"),
+            ("PGUP", "script-message dp-prev"),
+            ("s", "ignore"),
+            ("S", "ignore"),
+            ("ctrl+s", "ignore"),
+            ("alt+s", "ignore"),
+        ];
+        for (key, cmd) in binds {
+            let _ = inner.command(&["keybind", key, cmd]);
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let ev_inner = inner.clone();
+        std::thread::spawn(move || event_loop(ev_inner, tx, notifier));
+
+        Ok(Self { inner, parent: parent_hwnd, child, visible: false, last_rect: [0; 4], events: rx })
+    }
+
+    pub fn handle(&self) -> PlayerHandle {
+        PlayerHandle(self.inner.clone())
+    }
+
+    pub fn load(&self, item_id: &str) -> Result<()> {
+        self.inner.command(&["loadfile", &format!("vault://{item_id}"), "replace"])?;
+        let _ = self.inner.command(&["set", "pause", "no"]);
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        let _ = self.inner.command(&["stop"]);
+    }
+
+    pub fn state(&self) -> VideoState {
+        let s = |n: &str| self.inner.get_string(n);
+        let f = |n: &str| s(n).and_then(|v| v.parse::<f64>().ok());
+        VideoState {
+            paused: s("pause").as_deref() == Some("yes"),
+            pos: f("time-pos").unwrap_or(0.0),
+            duration: f("duration").unwrap_or(0.0),
+            volume: f("volume").unwrap_or(100.0),
+            muted: s("mute").as_deref() == Some("yes"),
+        }
+    }
+
+    pub fn toggle_pause(&self) {
+        let st = self.state();
+        // At the end (keep-open): play again from the start.
+        if st.paused && st.duration > 0.0 && st.pos >= st.duration - 0.25 {
+            self.seek(0.0);
+        }
+        let _ = self.inner.command(&["cycle", "pause"]);
+    }
+
+    pub fn seek(&self, secs: f64) {
+        let _ = self.inner.command(&["seek", &format!("{:.3}", secs.max(0.0)), "absolute+exact"]);
+    }
+
+    pub fn seek_by(&self, secs: f64) {
+        let _ = self.inner.command(&["seek", &format!("{secs:.3}"), "relative"]);
+    }
+
+    pub fn set_volume(&self, v: f64) {
+        let _ = self.inner.command(&["set", "volume", &format!("{:.0}", v.clamp(0.0, 130.0))]);
+        let _ = self.inner.command(&["set", "mute", "no"]);
+    }
+
+    pub fn toggle_mute(&self) {
+        let _ = self.inner.command(&["cycle", "mute"]);
+    }
+
+    /// Place the video at a physical-pixel rect inside the window, or hide it.
+    pub fn set_rect(&mut self, rect: Option<[i32; 4]>) {
+        #[cfg(windows)]
+        match rect {
+            Some(r) => {
+                if !self.visible || r != self.last_rect {
+                    win::place(self.child, r[0], r[1], r[2], r[3]);
+                    self.visible = true;
+                    self.last_rect = r;
+                }
+            }
+            None => {
+                if self.visible {
+                    win::hide(self.child, self.parent);
+                    self.visible = false;
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = rect;
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        let _ = self.inner.command(&["quit"]);
+    }
+}
+
+fn event_loop(inner: Arc<Inner>, tx: mpsc::Sender<PlayerEvent>, shared: Arc<Shared>) {
+    loop {
+        // SAFETY: only this thread calls mpv_wait_event.
+        let ev = unsafe { &*(inner.api.wait_event)(inner.handle, -1.0) };
+        let out = match ev.event_id {
+            MPV_EVENT_SHUTDOWN => {
+                let mut alive = inner.alive.lock().unwrap();
+                *alive = false;
+                unsafe { (inner.api.terminate_destroy)(inner.handle) };
+                drop(alive);
+                let _ = tx.send(PlayerEvent::Shutdown);
+                shared.notify();
+                return;
+            }
+            MPV_EVENT_FILE_LOADED => Some(PlayerEvent::FileLoaded),
+            MPV_EVENT_END_FILE if !ev.data.is_null() => {
+                let ef = unsafe { &*(ev.data as *const MpvEventEndFile) };
+                (ef.reason == MPV_END_FILE_REASON_ERROR).then_some(PlayerEvent::EndFileError)
+            }
+            MPV_EVENT_CLIENT_MESSAGE if !ev.data.is_null() => unsafe {
+                let m = &*(ev.data as *const MpvEventClientMessage);
+                if m.num_args >= 1 {
+                    match CStr::from_ptr(*m.args).to_str().unwrap_or("") {
+                        "dp-close" => Some(PlayerEvent::Close),
+                        "dp-next" => Some(PlayerEvent::Next),
+                        "dp-prev" => Some(PlayerEvent::Prev),
+                        "dp-fullscreen" => Some(PlayerEvent::Fullscreen),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            },
+            _ => None,
+        };
+        if let Some(e) = out {
+            if tx.send(e).is_err() {
+                return;
+            }
+            shared.notify();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! End-to-end with the real libmpv (skipped if lib\libmpv-2.dll is missing).
+    use super::*;
+    use crate::index::{Item, Kind};
+    use crate::shared::Session;
+    use crate::vault::Vault;
+    use crate::{crypto, object};
+
+    struct H<'a> {
+        api: &'a Api,
+        h: *mut c_void,
+    }
+
+    impl<'a> H<'a> {
+        fn new(api: &'a Api, opts: &[(&str, &str)]) -> Self {
+            let h = unsafe { (api.create)() };
+            assert!(!h.is_null());
+            for (k, v) in opts {
+                let (k, v) = (CString::new(*k).unwrap(), CString::new(*v).unwrap());
+                unsafe { (api.set_option_string)(h, k.as_ptr(), v.as_ptr()) };
+            }
+            assert!(unsafe { (api.initialize)(h) } >= 0);
+            Self { api, h }
+        }
+
+        fn cmd(&self, args: &[&str]) {
+            let cs: Vec<CString> = args.iter().map(|a| CString::new(*a).unwrap()).collect();
+            let mut p: Vec<*const c_char> = cs.iter().map(|c| c.as_ptr()).collect();
+            p.push(std::ptr::null());
+            let rc = unsafe { (self.api.command)(self.h, p.as_mut_ptr()) };
+            assert!(rc >= 0, "command {args:?} failed: {}", self.api.err(rc));
+        }
+
+        fn prop(&self, name: &str) -> Option<String> {
+            let n = CString::new(name).unwrap();
+            unsafe {
+                let p = (self.api.get_property_string)(self.h, n.as_ptr());
+                if p.is_null() {
+                    return None;
+                }
+                let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+                (self.api.free)(p as *mut c_void);
+                Some(s)
+            }
+        }
+
+        /// Wait for an event; returns the END_FILE reason (or -1).
+        fn wait_for(&self, want: c_int, secs: f64) -> c_int {
+            let start = std::time::Instant::now();
+            loop {
+                let ev = unsafe { &*(self.api.wait_event)(self.h, 1.0) };
+                if ev.event_id == want {
+                    if want == MPV_EVENT_END_FILE && !ev.data.is_null() {
+                        return unsafe { (*(ev.data as *const MpvEventEndFile)).reason };
+                    }
+                    return -1;
+                }
+                assert!(start.elapsed().as_secs_f64() < secs, "timeout waiting for event {want}");
+            }
+        }
+    }
+
+    impl Drop for H<'_> {
+        fn drop(&mut self) {
+            unsafe { (self.api.terminate_destroy)(self.h) };
+        }
+    }
+
+    #[test]
+    fn play_encrypted_video_through_vault_protocol() {
+        let Ok(api) = Api::load() else {
+            eprintln!("libmpv not found, skipping");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("dpv-mpv-{}", crypto::random_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("sample.mp4");
+
+        // 1. Encode a 4 s sample video with mpv.
+        {
+            let enc = H::new(&api, &[
+                ("config", "no"),
+                ("terminal", "no"),
+                ("idle", "no"),
+                ("o", src.to_str().unwrap()),
+                ("of", "mp4"),
+                ("ovc", "mpeg4"),
+            ]);
+            enc.cmd(&["loadfile", "av://lavfi:testsrc2=duration=4:size=640x360:rate=25"]);
+            enc.wait_for(MPV_EVENT_END_FILE, 60.0);
+        }
+        let len = std::fs::metadata(&src).unwrap().len();
+        assert!(len > 10_000, "sample too small: {len}");
+        if let Some(out) = std::env::var_os("DPV_SAMPLE_OUT") {
+            let _ = std::fs::copy(&src, out);
+        }
+
+        // 2. Encrypt it into a vault.
+        let vault = Vault::new(dir.join("vault"));
+        let (master, mut index) = vault.create("test-password").unwrap();
+        let id = crypto::random_id();
+        let file = std::fs::File::open(&src).unwrap();
+        object::encrypt_to(Some(&master), &id, file, len, &vault.object_path(&id)).unwrap();
+        index.items.push(Item {
+            id: id.clone(),
+            name: "sample.mp4".into(),
+            folder: String::new(),
+            album: None,
+            tags: Vec::new(),
+            kind: Kind::Video,
+            mime: "video/mp4".into(),
+            size: len,
+            added: 0,
+            modified: 0,
+            sha256: String::new(),
+            thumb: None,
+        });
+        let shared = Arc::new(Shared::new());
+        shared.set_session(Session { vault, master, index: Mutex::new(index) });
+        shared.desktop_private.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        // 3. Play via vault:// (headless): duration, seek, clean EOF.
+        let p = H::new(&api, &[
+            ("config", "no"),
+            ("terminal", "no"),
+            ("vo", "null"),
+            ("ao", "null"),
+            ("untimed", "yes"),
+            ("idle", "yes"),
+            ("keep-open", "no"),
+        ]);
+        let proto = CString::new("vault").unwrap();
+        let user = Arc::into_raw(shared.clone()) as *mut c_void;
+        assert!(unsafe { (api.stream_cb_add_ro)(p.h, proto.as_ptr(), user, stream_open) } >= 0);
+
+        p.cmd(&["loadfile", &format!("vault://{id}")]);
+        p.wait_for(MPV_EVENT_FILE_LOADED, 20.0);
+        let dur: f64 = p.prop("duration").unwrap().parse().unwrap();
+        assert!((dur - 4.0).abs() < 0.3, "duration {dur}");
+        assert_eq!(p.prop("track-list/0/codec").as_deref(), Some("mpeg4"));
+        p.cmd(&["seek", "50", "absolute-percent"]);
+        assert_eq!(p.wait_for(MPV_EVENT_END_FILE, 30.0), 0, "should end with EOF, not error");
+
+        // 4. Unknown id must fail.
+        p.cmd(&["loadfile", &format!("vault://{}", crypto::random_id())]);
+        assert_eq!(p.wait_for(MPV_EVENT_END_FILE, 20.0), MPV_END_FILE_REASON_ERROR);
+
+        // 5. Locked vault must fail.
+        shared.lock();
+        p.cmd(&["loadfile", &format!("vault://{id}")]);
+        assert_eq!(p.wait_for(MPV_EVENT_END_FILE, 20.0), MPV_END_FILE_REASON_ERROR);
+
+        drop(p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
