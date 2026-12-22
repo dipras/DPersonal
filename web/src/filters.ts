@@ -18,6 +18,28 @@ export function matchesTags(tags: string[], f: Filter): boolean {
   return f.mode === 'all' ? inc.every((t) => tags.includes(t)) : inc.some((t) => tags.includes(t));
 }
 
+/** Off → must have → off, or off → excluded → off. */
+export function toggleTag(f: Filter, tag: string, to: TagState): Filter {
+  const tags = { ...f.tags };
+  if (tags[tag] === to) delete tags[tag]; else tags[tag] = to;
+  return { ...f, tags };
+}
+
+/** For each tag, how many of `sets` (tags of each album or item) are left when it is picked too. */
+export function tagCounts(sets: string[][], f?: Filter): Record<string, number> {
+  const base = !f || f.mode === 'all' ? f : { ...f, tags: Object.fromEntries(Object.entries(f.tags).filter(([, s]) => s === 'exc')) };
+  const n: Record<string, number> = {};
+  for (const tags of sets) if (!base || matchesTags(tags, base)) for (const t of tags) n[t] = (n[t] ?? 0) + 1;
+  return n;
+}
+
+/** Tags containing the text; those starting with it first. */
+export function searchTags(tags: string[], text: string): string[] {
+  const q = text.trim().replace(/^#+/, '').toLowerCase().replace(/\s+/g, ' ');
+  const hit = tags.filter((t) => t.includes(q));
+  return [...hit.filter((t) => t.startsWith(q)), ...hit.filter((t) => !t.startsWith(q))];
+}
+
 export function matchesAlbum(a: Pick<Album, 'name' | 'tags'>, f: Filter): boolean {
   const q = f.q.trim().toLowerCase();
   if (q && !a.name.toLowerCase().includes(q) && !a.tags.some((t) => t.toLowerCase().includes(q))) return false;

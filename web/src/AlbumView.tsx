@@ -3,6 +3,8 @@ import { api, isAuthError, type Item, type Library } from './api';
 import { albumMenu, coverFlow, deleteItemsFlow, itemMenu, itemTagsFlow, moveFlow } from './edit';
 import { IconBack, IconClose, IconMore, Spinner } from './icons';
 import { exitSelection, unwindLayers, useSelectionLayer } from './modal';
+import { emptyFilter, matchesItem, tagCounts, type Filter } from './filters';
+import TagBar from './TagBar';
 import Tile from './Tile';
 import { onUploadFinished } from './uploadQueue';
 import Viewer from './Viewer';
@@ -25,6 +27,7 @@ export default function AlbumView(p: Props) {
   const [lib, setLib] = useState<Library | null>(null);
   const [err, setErr] = useState('');
   const [kind, setKind] = useState<Kind>('all');
+  const [filter, setFilter] = useState<Filter>(emptyFilter);
   const [sel, setSel] = useState<Set<string> | null>(null);
   const alive = useRef(true);
   const isUnsorted = p.albumId === 'unsorted';
@@ -41,7 +44,7 @@ export default function AlbumView(p: Props) {
 
   useEffect(() => {
     alive.current = true;
-    setItems(null); setErr(''); setSel(null);
+    setItems(null); setErr(''); setSel(null); setFilter(emptyFilter);
     load();
     return () => { alive.current = false; };
   }, [load]);
@@ -49,7 +52,10 @@ export default function AlbumView(p: Props) {
 
   const album = lib?.albums.find((a) => a.id === p.albumId);
   const name = isUnsorted ? 'Unsorted' : album?.name ?? p.name;
-  const list = useMemo(() => (items ?? []).filter((i) => kind === 'all' || i.kind === kind), [items, kind]);
+  const list = useMemo(() => (items ?? []).filter((i) => (kind === 'all' || i.kind === kind) && matchesItem(i, filter)), [items, kind, filter]);
+  // Only Unsorted items have their own tags.
+  const sets = useMemo(() => (isUnsorted ? (items ?? []).filter((i) => kind === 'all' || i.kind === kind).map((i) => i.tags) : []), [isUnsorted, items, kind]);
+  const totals = useMemo(() => tagCounts(sets), [sets]);
 
   // viewer closes when its list becomes empty (last item deleted/moved)
   useEffect(() => { if (p.viewerIndex !== null && items && list.length === 0) p.closeViewer(); }, [p.viewerIndex, items, list.length]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -101,6 +107,8 @@ export default function AlbumView(p: Props) {
           ))}
         </span>
       </div>
+
+      {isUnsorted && !sel && <TagBar totals={totals} sets={sets} loadSets={async () => sets} filter={filter} setFilter={setFilter} />}
 
       {!items && !err && <div className="loading"><Spinner /></div>}
       {err && <p className="error pad">{err}</p>}

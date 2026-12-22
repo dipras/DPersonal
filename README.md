@@ -47,6 +47,10 @@ Not on Linux: the Games tab (games already in a vault stay untouched), and drag 
 
 **Add files** (into the open album), **Import folder**, or drag & drop. A folder becomes an album; its subfolders become albums. A ZIP or RAR becomes one album named after the archive (multi-part RAR: pick `.part1.rar`). Encrypted archives are not supported.
 
+## Tags
+
+**Tags ▾** lists every tag, most used first, with the number of results each would leave. Type to search, click for "has", **Exclude** (or right-click) for "not"; with two or more, choose All or Any. Picked tags stay in the bar, click one to remove it. Typing a tag in the search box offers it as a filter too. Games have their own tags with the same filter.
+
 ## Video and subtitles
 
 The desktop plays MKV and the other formats libmpv knows, with the subtitle tracks inside them. Subtitle files (SRT, VTT, ASS, SSA) next to a video are imported with it when the names match: `Film.mkv` + `Film.srt` or `Film.en.srt`, also inside a ZIP or RAR. For others use **CC → Add subtitle file** in the player, or drop them on the video. `J` switches subtitles. They are stored like the video, so encrypted in private.

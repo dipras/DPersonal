@@ -534,18 +534,17 @@ pub fn library_json(idx: &Index) -> Value {
         })
         .collect();
     let (c, p, v, _) = count(None);
-    let mut tags: Vec<String> = idx
-        .albums
-        .iter()
-        .flat_map(|a| a.tags.iter().cloned())
-        .chain(idx.items.iter().filter(|i| i.album.is_none()).flat_map(|i| i.tags.iter().cloned()))
-        .collect();
-    tags.sort();
-    tags.dedup();
+    // Tag → number of albums and Unsorted items with it, sorted by name.
+    let mut tags: std::collections::BTreeMap<&str, u64> = Default::default();
+    let unsorted = idx.items.iter().filter(|i| i.album.is_none()).flat_map(|i| &i.tags);
+    for t in idx.albums.iter().flat_map(|a| &a.tags).chain(unsorted) {
+        *tags.entry(t).or_default() += 1;
+    }
     json!({
         "albums": albums,
         "unsorted": { "count": c, "photos": p, "videos": v, "cover": cover_thumb(idx, None, None) },
-        "tags": tags,
+        "tags": tags.keys().collect::<Vec<_>>(),
+        "tag_counts": tags,
     })
 }
 
@@ -1178,6 +1177,7 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         let lib: Value = serde_json::from_slice(&b).unwrap();
         assert_eq!((lib["unsorted"]["videos"].clone(), lib["tags"].clone()), (json!(1), json!(["beach"])));
+        assert_eq!(lib["tag_counts"], json!({"beach": 1}));
         let uri = format!("/api/media/{id}");
         let (s, _, b) = call(&app, "GET", &uri, &friend, None, None).await;
         assert_eq!((s, b.as_ref()), (StatusCode::OK, data.as_slice()));

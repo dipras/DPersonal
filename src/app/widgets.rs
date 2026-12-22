@@ -29,7 +29,7 @@ pub(super) fn tag_input(ui: &mut egui::Ui, all_tags: &[String], existing: &[Stri
         r.request_focus();
     }
     if let Some(prefix) = normalize_tag(input) {
-        let picks: Vec<String> = all_tags.iter().filter(|t| t.starts_with(&prefix) && !existing.contains(t)).take(5).cloned().collect();
+        let picks: Vec<String> = search_tags(all_tags.iter().filter(|t| !existing.contains(t)), &prefix).into_iter().take(5).cloned().collect();
         for s in picks {
             if chip(ui, &format!("#{s}"), false).clicked() {
                 out = Some(s);
@@ -58,7 +58,7 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, label: &str, all_tags: &[String], exis
             }
         });
         let prefix = normalize_tag(input).unwrap_or_default();
-        let picks: Vec<String> = all_tags.iter().filter(|t| t.starts_with(&prefix) && !existing.contains(t)).take(12).cloned().collect();
+        let picks: Vec<String> = search_tags(all_tags.iter().filter(|t| !existing.contains(t)), &prefix).into_iter().take(200).cloned().collect();
         if !picks.is_empty() {
             ui.separator();
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
@@ -73,17 +73,6 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, label: &str, all_tags: &[String], exis
         }
     });
     out
-}
-
-/// Filter chip: 0 = off, 1 = must have, 2 = excluded.
-pub(super) fn filter_chip(ui: &mut egui::Ui, tag: &str, state: u8) -> egui::Response {
-    let text = RichText::new(format!("#{tag}")).size(13.0);
-    let (text, fill) = match state {
-        1 => (text.color(Color32::WHITE), ACCENT),
-        2 => (text.color(Color32::from_rgb(255, 150, 160)).strikethrough(), Color32::from_rgb(78, 32, 40)),
-        _ => (text.color(Color32::from_rgb(170, 195, 255)), ACCENT_SOFT),
-    };
-    ui.add(egui::Button::new(text).fill(fill).corner_radius(14.0).min_size(vec2(0.0, 26.0)))
 }
 
 /// "Move to…" menu: other albums, Unsorted, or a new album.

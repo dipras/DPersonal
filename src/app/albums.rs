@@ -61,10 +61,9 @@ impl App {
                 }
                 lock = self.toolbar_right(ui);
             });
-            if !self.all_tags.is_empty() {
+            if !self.facets.is_empty() {
                 ui.add_space(2.0);
-                let tags = self.all_tags.clone();
-                self.ui_tag_filter(ui, &tags);
+                self.ui_tag_filter(ui, true);
             }
         });
         if lock {
@@ -143,61 +142,24 @@ impl App {
         }
         self.handle_tile_click(click);
         if self.selection_keys(ctx) && self.filter_active() {
-            self.tag_inc.clear();
-            self.tag_exc.clear();
+            self.tags.clear();
             self.refilter();
         }
     }
 
-    /// Tag filter chips. Click: must have; right-click (or Ctrl+click): exclude.
-    pub(super) fn ui_tag_filter(&mut self, ui: &mut egui::Ui, tags: &[String]) {
-        let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for t in tags {
-                let state = if self.tag_inc.contains(t) {
-                    1
-                } else if self.tag_exc.contains(t) {
-                    2
-                } else {
-                    0
-                };
-                let r = filter_chip(ui, t, state).on_hover_text("Click: must have   ·   Right-click: exclude");
-                let exclude = r.secondary_clicked() || (r.clicked() && ui.input(|i| i.modifiers.command));
-                if exclude {
-                    self.tag_inc.remove(t);
-                    if !self.tag_exc.remove(t) {
-                        self.tag_exc.insert(t.clone());
-                    }
-                    changed = true;
-                } else if r.clicked() {
-                    self.tag_exc.remove(t);
-                    if !self.tag_inc.remove(t) {
-                        self.tag_inc.insert(t.clone());
-                    }
-                    changed = true;
-                }
-            }
-            if self.tag_inc.len() >= 2 {
-                ui.add_space(4.0);
-                let opts = [(true, "Match all".to_string()), (false, "Match any".to_string())];
-                if let Some(all) = segmented(ui, self.match_all, &opts) {
-                    self.match_all = all;
-                    self.shared.config.lock().unwrap().tag_match_all = all;
-                    let _ = self.shared.save_config();
-                    changed = true;
-                }
-            }
-            if self.filter_active() && ui.add(link("Clear")).clicked() {
-                self.tag_inc.clear();
-                self.tag_exc.clear();
-                changed = true;
-            }
-        });
-        if changed {
-            self.selected.clear();
-            self.refilter();
+    /// Tag filter of the home page and Unsorted.
+    pub(super) fn ui_tag_filter(&mut self, ui: &mut egui::Ui, home: bool) {
+        let all = self.tags.all;
+        let text = if home { &mut self.album_query } else { &mut self.query };
+        if !self.tags.ui(ui, &self.facets, text) {
+            return;
         }
+        if self.tags.all != all {
+            self.shared.config.lock().unwrap().tag_match_all = self.tags.all;
+            let _ = self.shared.save_config();
+        }
+        self.selected.clear();
+        self.refilter();
     }
 
     /// Bottom bar while items are selected. `taggable`: the items are Unsorted (own tags).

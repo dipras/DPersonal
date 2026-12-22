@@ -3,7 +3,7 @@ export interface Album {
   count: number; photos: number; videos: number; created: number; updated: number;
 }
 export interface Unsorted { count: number; photos: number; videos: number; cover: string | null }
-export interface Library { albums: Album[]; unsorted: Unsorted; tags: string[] }
+export interface Library { albums: Album[]; unsorted: Unsorted; tags: string[]; tag_counts: Record<string, number> }
 export interface Item {
   id: string; name: string; kind: 'image' | 'video'; mime: string; size: number;
   added: number; modified: number; thumb: string | null; album: string; tags: string[]; playable: boolean;

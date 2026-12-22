@@ -36,13 +36,9 @@ impl App {
         self.game_dialog = Some(GameDialog::Scanning(rx));
     }
 
-    fn game_filter_active(&self) -> bool {
-        !self.game_tag_inc.is_empty() || !self.game_tag_exc.is_empty()
-    }
-
     fn game_visible(&self, g: &Game, q: &str) -> bool {
         let text_ok = q.is_empty() || g.name.to_lowercase().contains(q) || g.tags.iter().any(|t| t.contains(q));
-        text_ok && tags_match(&self.game_tag_inc, &self.game_tag_exc, self.game_match_all, &g.tags)
+        text_ok && self.game_filter.matches(&g.tags)
     }
 
     pub(super) fn ui_games(&mut self, ctx: &egui::Context) {
@@ -210,46 +206,14 @@ impl App {
         }
     }
 
-    /// Game tag chips: click = must have, right-click = exclude. Separate from media tags.
     fn ui_game_tag_filter(&mut self, ui: &mut egui::Ui) {
-        let tags = self.game_tags.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for t in &tags {
-                let state = if self.game_tag_inc.contains(t) {
-                    1
-                } else if self.game_tag_exc.contains(t) {
-                    2
-                } else {
-                    0
-                };
-                let r = game_filter_chip(ui, t, state).on_hover_text("Click: must have   ·   Right-click: exclude");
-                if r.secondary_clicked() || (r.clicked() && ui.input(|i| i.modifiers.command)) {
-                    self.game_tag_inc.remove(t);
-                    if !self.game_tag_exc.remove(t) {
-                        self.game_tag_exc.insert(t.clone());
-                    }
-                } else if r.clicked() {
-                    self.game_tag_exc.remove(t);
-                    if !self.game_tag_inc.remove(t) {
-                        self.game_tag_inc.insert(t.clone());
-                    }
-                }
-            }
-            if self.game_tag_inc.len() >= 2 {
-                ui.add_space(4.0);
-                let opts = [(true, "Match all".to_string()), (false, "Match any".to_string())];
-                if let Some(all) = segmented(ui, self.game_match_all, &opts) {
-                    self.game_match_all = all;
-                    self.shared.config.lock().unwrap().game_tag_match_all = all;
-                    let _ = self.shared.save_config();
-                }
-            }
-            if self.game_filter_active() && ui.add(link("Clear")).clicked() {
-                self.game_tag_inc.clear();
-                self.game_tag_exc.clear();
-            }
-        });
+        let all = self.game_filter.all;
+        let facets = self.game_filter.facets(self.games.iter().map(|g| g.tags.as_slice()));
+        self.game_filter.ui(ui, &facets, &mut self.game_query);
+        if self.game_filter.all != all {
+            self.shared.config.lock().unwrap().game_tag_match_all = self.game_filter.all;
+            let _ = self.shared.save_config();
+        }
     }
 
     /// Cover-art card: image, title, last played, tags. Play/Stop on hover (or while mounted).
@@ -503,7 +467,7 @@ impl App {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let mut remove = None;
                             for t in tags.iter() {
-                                if game_filter_chip(ui, &format!("{t}  {}", icon::CLOSE), 0).on_hover_text("Remove").clicked() {
+                                if game_chip(ui, &format!("{t}  {}", icon::CLOSE)).on_hover_text("Remove").clicked() {
                                     remove = Some(t.clone());
                                 }
                             }
@@ -605,22 +569,9 @@ fn game_metrics(avail: f32) -> (usize, f32, f32, f32) {
 }
 
 /// No excluded tag, and all (or any) included tags.
-pub(super) fn tags_match(inc: &BTreeSet<String>, exc: &BTreeSet<String>, all: bool, tags: &[String]) -> bool {
-    if exc.iter().any(|t| tags.contains(t)) {
-        return false;
-    }
-    inc.is_empty() || if all { inc.iter().all(|t| tags.contains(t)) } else { inc.iter().any(|t| tags.contains(t)) }
-}
-
-/// Game tag chip (teal, square-ish, no '#', so it doesn't look like a media tag). 0 off, 1 must have, 2 excluded.
-fn game_filter_chip(ui: &mut egui::Ui, tag: &str, state: u8) -> egui::Response {
-    let text = RichText::new(tag).size(13.0);
-    let (text, fill) = match state {
-        1 => (text.color(Color32::WHITE), GAME),
-        2 => (text.color(Color32::from_rgb(255, 150, 160)).strikethrough(), Color32::from_rgb(78, 32, 40)),
-        _ => (text.color(GAME_TEXT), GAME_SOFT),
-    };
-    ui.add(egui::Button::new(text).fill(fill).corner_radius(5.0).min_size(vec2(0.0, 26.0)))
+/// Game tag chip (teal, square-ish, no '#', so it doesn't look like a media tag).
+fn game_chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(text).size(13.0).color(GAME_TEXT)).fill(GAME_SOFT).corner_radius(5.0).min_size(vec2(0.0, 26.0)))
 }
 
 /// Card menu (⋯ and right-click).

@@ -66,11 +66,13 @@ Needs login.
       "photos": 100, "videos": 20, "created": 1734000000, "updated": 1734500000 }
   ],
   "unsorted": { "count": 14, "photos": 10, "videos": 4, "cover": "t12.." },
-  "tags": ["2024", "beach", "family"]
+  "tags": ["2024", "beach", "family"],
+  "tag_counts": { "2024": 3, "beach": 12, "family": 1 }
 }
 ```
 - `cover`: thumbnail id for `/api/thumb/{id}`, or null.
 - `tags`: every media tag in use (album tags + Unsorted item tags), sorted.
+- `tag_counts`: number of albums and Unsorted items with each tag.
 - `updated`: newest `added` of its items (0 if empty).
 
 ## GET /api/items?album={id|unsorted|all}

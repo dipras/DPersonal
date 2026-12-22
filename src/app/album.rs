@@ -83,8 +83,7 @@ impl App {
                         r.request_focus();
                     }
                     if let Some(prefix) = normalize_tag(&self.tag_input) {
-                        let suggestions: Vec<String> =
-                            self.all_tags.iter().filter(|t| t.starts_with(&prefix) && !tags.contains(t)).take(5).cloned().collect();
+                        let suggestions: Vec<String> = search_tags(self.all_tags.iter().filter(|t| !tags.contains(t)), &prefix).into_iter().take(5).cloned().collect();
                         for s in suggestions {
                             if chip(ui, &format!("#{s}"), false).clicked() {
                                 tags.push(s);
@@ -98,10 +97,9 @@ impl App {
                     }
                 }
             });
-            if current.is_none() && !self.unsorted_tags.is_empty() {
+            if current.is_none() && !self.facets.is_empty() {
                 ui.add_space(2.0);
-                let tags = self.unsorted_tags.clone();
-                self.ui_tag_filter(ui, &tags);
+                self.ui_tag_filter(ui, false);
             }
         });
         if lock {

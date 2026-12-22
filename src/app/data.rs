@@ -40,8 +40,7 @@ impl App {
         };
         games.sort_by(|a, b| b.last_played.cmp(&a.last_played).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         let game_tags: BTreeSet<String> = games.iter().flat_map(|g| g.tags.iter().cloned()).collect();
-        self.game_tag_inc.retain(|t| game_tags.contains(t));
-        self.game_tag_exc.retain(|t| game_tags.contains(t));
+        self.game_filter.retain(|t| game_tags.contains(t));
         self.game_tags = game_tags.into_iter().collect();
         self.games = games;
         sort_items(&mut items, self.sort_by, self.sort_desc);
@@ -105,10 +104,8 @@ impl App {
             items.iter().filter(|it| Self::album_of(&ids, it).is_none()).flat_map(|it| it.tags.iter().cloned()).collect();
         let tags: Vec<String> =
             albums.iter().flat_map(|a| a.tags.iter().cloned()).chain(unsorted_tags.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
-        self.tag_inc.retain(|t| tags.contains(t));
-        self.tag_exc.retain(|t| tags.contains(t));
+        self.tags.retain(|t| tags.contains(t));
         self.all_tags = tags;
-        self.unsorted_tags = unsorted_tags.into_iter().collect();
 
         self.items = items;
         self.albums = albums;
@@ -142,29 +139,26 @@ impl App {
             .enumerate()
             // While filtering by tag, Unsorted media is listed on its own instead of as a card.
             .filter(|(_, c)| !self.filter_active() || c.id.is_some())
-            .filter(|(_, c)| self.tag_match(&c.tags))
+            .filter(|(_, c)| self.tags.matches(&c.tags))
             .filter(|(_, c)| q.is_empty() || c.name.to_lowercase().contains(&q) || c.tags.iter().any(|t| t.contains(&q)))
             .map(|(i, _)| i)
             .collect();
     }
 
     pub(super) fn filter_active(&self) -> bool {
-        !self.tag_inc.is_empty() || !self.tag_exc.is_empty()
+        self.tags.active()
     }
 
-    /// Tag filter: no excluded tag, and all (or any) included tags.
-    pub(super) fn tag_match(&self, tags: &[String]) -> bool {
-        if self.tag_exc.iter().any(|t| tags.contains(t)) {
-            return false;
-        }
-        if self.tag_inc.is_empty() {
-            return true;
-        }
-        if self.match_all {
-            self.tag_inc.iter().all(|t| tags.contains(t))
-        } else {
-            self.tag_inc.iter().any(|t| tags.contains(t))
-        }
+    /// Tags offered by the filter here: of albums and Unsorted media (home), or Unsorted media only.
+    fn tag_facets(&self) -> Vec<Facet> {
+        let home = match &self.place {
+            Place::Albums => true,
+            Place::Album(None) => false,
+            _ => return Vec::new(),
+        };
+        let albums = self.albums.iter().filter(|_| home).map(|a| a.tags.as_slice());
+        let media = self.items.iter().filter(|it| Self::album_of(&self.album_ids, it).is_none()).map(|it| it.tags.as_slice());
+        self.tags.facets(albums.chain(media))
     }
 
     pub(super) fn refilter(&mut self) {
@@ -173,6 +167,7 @@ impl App {
     }
 
     pub(super) fn recompute_view(&mut self) {
+        self.facets = self.tag_facets();
         let current = match &self.place {
             Place::Album(current) => current.clone(),
             Place::Games => {
@@ -187,7 +182,7 @@ impl App {
                         .iter()
                         .enumerate()
                         .filter(|(_, it)| Self::album_of(&self.album_ids, it).is_none())
-                        .filter(|(_, it)| self.tag_match(&it.tags))
+                        .filter(|(_, it)| self.tags.matches(&it.tags))
                         .filter(|(_, it)| q.is_empty() || it.name.to_lowercase().contains(&q))
                         .map(|(i, _)| i)
                         .collect()
@@ -214,7 +209,7 @@ impl App {
                 Filter::Image => it.kind == Kind::Image,
                 Filter::Video => it.kind == Kind::Video,
             };
-            let tags_ok = !unsorted || self.tag_match(&it.tags);
+            let tags_ok = !unsorted || self.tags.matches(&it.tags);
             if kind_ok && tags_ok && (q.is_empty() || it.name.to_lowercase().contains(&q)) {
                 view.push(i);
             }

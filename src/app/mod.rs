@@ -36,12 +36,14 @@ mod game_list;
 mod import;
 mod settings;
 mod shell;
+mod tag_filter;
 mod theme;
 mod viewer;
 mod widgets;
 #[cfg(all(test, not(windows)))]
 mod window_test;
 
+use tag_filter::*;
 use theme::*;
 use widgets::*;
 
@@ -242,14 +244,12 @@ pub struct App {
     cards: Vec<AlbumCard>,
     card_view: Vec<usize>,
     album_query: String,
-    /// Tag filter (home and Unsorted): included / excluded tags, all-vs-any.
-    tag_inc: BTreeSet<String>,
-    tag_exc: BTreeSet<String>,
-    match_all: bool,
+    /// Tag filter (home and Unsorted), and the tags it offers here.
+    tags: TagFilter,
+    facets: Vec<Facet>,
     sort_by: crate::config::SortBy,
     sort_desc: bool,
     all_tags: Vec<String>,
-    unsorted_tags: Vec<String>,
     item_tag_input: String,
 
     // games
@@ -259,9 +259,7 @@ pub struct App {
     vc_ok: bool,
     /// Game tags (own list and filter, separate from media tags).
     game_tags: Vec<String>,
-    game_tag_inc: BTreeSet<String>,
-    game_tag_exc: BTreeSet<String>,
-    game_match_all: bool,
+    game_filter: TagFilter,
     game_tag_input: String,
 
     // album contents
@@ -336,22 +334,18 @@ impl App {
             cards: Vec::new(),
             card_view: Vec::new(),
             album_query: String::new(),
-            tag_inc: BTreeSet::new(),
-            tag_exc: BTreeSet::new(),
-            match_all,
+            tags: TagFilter::new(match_all, false),
+            facets: Vec::new(),
             sort_by,
             sort_desc,
             all_tags: Vec::new(),
-            unsorted_tags: Vec::new(),
             item_tag_input: String::new(),
             games: Vec::new(),
             game_dialog: None,
             game_query: String::new(),
             vc_ok: false,
             game_tags: Vec::new(),
-            game_tag_inc: BTreeSet::new(),
-            game_tag_exc: BTreeSet::new(),
-            game_match_all,
+            game_filter: TagFilter::new(game_match_all, true),
             game_tag_input: String::new(),
             filter: Filter::All,
             query: String::new(),

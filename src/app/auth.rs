@@ -205,8 +205,7 @@ impl App {
         self.shared.desktop_private.store(private, Ordering::SeqCst);
         self.in_private = private;
         self.selected.clear();
-        self.tag_inc.clear();
-        self.tag_exc.clear();
+        self.tags.clear();
         self.dialog = None;
         self.game_dialog = None;
         if !private {

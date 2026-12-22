@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, isAuthError, type Item, type Library, type Space } from './api';
-import { emptyFilter, matchesAlbum, matchesItem, tagFilterActive, albumMeta, type Filter } from './filters';
+import { matchesAlbum, matchesItem, tagFilterActive, albumMeta, type Filter } from './filters';
 import { albumMenu, itemMenu } from './edit';
 import { IconMore, IconSearch, Spinner } from './icons';
 import { closeModal, useLongPress } from './modal';
+import TagBar from './TagBar';
 import Tile from './Tile';
 import Thumb from './Thumb';
 import { onUploadFinished } from './uploadQueue';
@@ -72,14 +73,10 @@ export default function Home(p: Props) {
 
   useEffect(() => { if (p.viewerIndex !== null && unsorted && media.length === 0) p.closeViewer(); }, [p.viewerIndex, unsorted, media.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const cycle = (t: string) => {
-    const tags = { ...filter.tags };
-    const s = tags[t];
-    if (!s) tags[t] = 'inc'; else if (s === 'inc') tags[t] = 'exc'; else delete tags[t];
-    setFilter({ ...filter, tags });
-  };
-  const incCount = Object.values(filter.tags).filter((s) => s === 'inc').length;
-  const anyFilter = filtering || filter.q.trim() !== '';
+  const loadSets = async () => [...(lib?.albums.map((a) => a.tags) ?? []), ...(hasUnsorted ? await api.items('unsorted') : []).map((i) => i.tags)];
+  const sets = useMemo(
+    () => (lib && (!hasUnsorted || unsorted) ? [...lib.albums.map((a) => a.tags), ...(unsorted ?? []).map((i) => i.tags)] : null),
+    [lib, hasUnsorted, unsorted]);
 
   return (
     <div className="screen">
@@ -88,29 +85,10 @@ export default function Home(p: Props) {
         {p.space === 'private' && !p.searching && <span className="space-name">Private</span>}
         {p.searching && <label className="search">
           <IconSearch />
-          <input ref={input} type="search" placeholder="Search albums" value={filter.q} onChange={(e) => setFilter({ ...filter, q: e.target.value })} />
+          <input ref={input} type="search" placeholder="Search albums and tags" value={filter.q} onChange={(e) => setFilter({ ...filter, q: e.target.value })} />
         </label>}
       </header>
-      {lib && lib.tags.length > 0 && (
-        <div className="tagbar">
-          <div className="tagrow">
-            {lib.tags.map((t) => (
-              <button key={t} className={'chip btn-chip ' + (filter.tags[t] ?? '')} onClick={() => cycle(t)}>#{t}</button>
-            ))}
-          </div>
-          {(incCount >= 2 || anyFilter) && (
-            <div className="tagtools">
-              {incCount >= 2 && (
-                <span className="seg small">
-                  <button className={filter.mode === 'all' ? 'on' : ''} onClick={() => setFilter({ ...filter, mode: 'all' })}>All</button>
-                  <button className={filter.mode === 'any' ? 'on' : ''} onClick={() => setFilter({ ...filter, mode: 'any' })}>Any</button>
-                </span>
-              )}
-              {anyFilter && <button className="link" onClick={() => setFilter({ ...emptyFilter, mode: filter.mode })}>Clear</button>}
-            </div>
-          )}
-        </div>
-      )}
+      {lib && <TagBar totals={lib.tag_counts} sets={sets} loadSets={loadSets} filter={filter} setFilter={setFilter} />}
 
       {!lib && !err && <div className="loading"><Spinner /></div>}
       {err && <p className="error pad">{err}</p>}
