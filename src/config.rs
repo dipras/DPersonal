@@ -21,6 +21,20 @@ pub struct Config {
     /// Phone access over the LAN (HTTPS). Keeps running in the background when the window is closed.
     pub server_enabled: bool,
     pub server_port: u16,
+    /// Order of media and albums.
+    pub sort_by: SortBy,
+    pub sort_desc: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SortBy {
+    /// When it was imported.
+    #[default]
+    Added,
+    /// The file's own date (last modified before import).
+    Date,
+    Name,
 }
 
 fn env_dir(var: &str) -> PathBuf {
@@ -39,6 +53,8 @@ impl Default for Config {
             game_tag_match_all: true,
             server_enabled: false,
             server_port: 8443,
+            sort_by: SortBy::Added,
+            sort_desc: true,
         }
     }
 }

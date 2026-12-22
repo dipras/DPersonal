@@ -116,7 +116,11 @@ struct AlbumCard {
     videos: usize,
     /// Thumbnail object id of the cover.
     cover: Option<String>,
+    /// Added time of the cover candidate (the newest item with a thumbnail).
+    cover_at: u64,
+    /// Newest added / file date of its media.
     latest: u64,
+    latest_date: u64,
 }
 
 enum Content {
@@ -233,6 +237,8 @@ pub struct App {
     tag_inc: BTreeSet<String>,
     tag_exc: BTreeSet<String>,
     match_all: bool,
+    sort_by: crate::config::SortBy,
+    sort_desc: bool,
     all_tags: Vec<String>,
     unsorted_tags: Vec<String>,
     item_tag_input: String,
@@ -292,9 +298,9 @@ impl App {
         let screen = if lib.exists() && shared.public().is_some() { Screen::Gallery } else { Screen::Setup };
         shared.desktop_private.store(false, Ordering::SeqCst);
         let max_texture = cc.egui_ctx.input(|i| i.max_texture_side).min(8192) as u32;
-        let (match_all, game_match_all) = {
+        let (match_all, game_match_all, sort_by, sort_desc) = {
             let c = shared.config.lock().unwrap();
-            (c.tag_match_all, c.game_tag_match_all)
+            (c.tag_match_all, c.game_tag_match_all, c.sort_by, c.sort_desc)
         };
         let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 6);
 
@@ -324,6 +330,8 @@ impl App {
             tag_inc: BTreeSet::new(),
             tag_exc: BTreeSet::new(),
             match_all,
+            sort_by,
+            sort_desc,
             all_tags: Vec::new(),
             unsorted_tags: Vec::new(),
             item_tag_input: String::new(),

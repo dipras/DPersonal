@@ -76,6 +76,9 @@ impl App {
                     ui.label("Library");
                     ui.label(RichText::new(&lib_path).color(MUTED).small());
                     ui.end_row();
+                    ui.label("Version");
+                    ui.label(RichText::new(concat!("DPersonal ", env!("CARGO_PKG_VERSION"))).color(MUTED));
+                    ui.end_row();
                 });
                 ui.add_space(4.0);
                 if ui.add(primary("Save")).clicked() {

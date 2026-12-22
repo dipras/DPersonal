@@ -5,6 +5,44 @@ use super::*;
 impl App {
     // ------------------------------------------------------------ albums home
 
+    /// Sort menu + direction; the choice is saved and applies to albums and media.
+    pub(super) fn ui_sort(&mut self, ui: &mut egui::Ui) {
+        use crate::config::SortBy;
+        let label = |s: SortBy| match s {
+            SortBy::Added => "Recently added",
+            SortBy::Date => "Date",
+            SortBy::Name => "Name",
+        };
+        let (mut by, mut desc) = (self.sort_by, self.sort_desc);
+        egui::ComboBox::from_id_salt(("sort", ui.id())).width(130.0).selected_text(label(by)).show_ui(ui, |ui| {
+            for s in [SortBy::Added, SortBy::Date, SortBy::Name] {
+                if ui.selectable_value(&mut by, s, label(s)).clicked() {
+                    desc = s != SortBy::Name; // newest first, names A→Z
+                }
+            }
+        });
+        let (arrow, tip) = match (by == SortBy::Name, desc) {
+            (true, false) => ("A→Z", "Z→A"),
+            (true, true) => ("Z→A", "A→Z"),
+            (false, true) => ("Newest", "Oldest first"),
+            (false, false) => ("Oldest", "Newest first"),
+        };
+        if ui.button(arrow).on_hover_text(format!("Switch to {tip}")).clicked() {
+            desc = !desc;
+        }
+        if (by, desc) != (self.sort_by, self.sort_desc) {
+            self.sort_by = by;
+            self.sort_desc = desc;
+            {
+                let mut c = self.shared.config.lock().unwrap();
+                c.sort_by = by;
+                c.sort_desc = desc;
+            }
+            let _ = self.shared.save_config();
+            self.reload_items();
+        }
+    }
+
     pub(super) fn ui_albums(&mut self, ctx: &egui::Context) {
         let mut lock = false;
         let mut new_album = false;
@@ -16,6 +54,8 @@ impl App {
                 if search_box(ui, &mut self.album_query, "Search", 220.0).changed() {
                     self.refilter();
                 }
+                ui.add_space(6.0);
+                self.ui_sort(ui);
                 if self.shared.private().is_some() && ui.button("+ New album").clicked() {
                     new_album = true;
                 }

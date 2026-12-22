@@ -51,6 +51,8 @@ impl App {
                 if search_box(ui, &mut self.query, "Search files", 200.0).changed() {
                     self.recompute_view();
                 }
+                ui.add_space(6.0);
+                self.ui_sort(ui);
 
                 if let Some(a) = &album {
                     ui.add_space(8.0);

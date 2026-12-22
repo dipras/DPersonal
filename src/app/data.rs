@@ -44,7 +44,7 @@ impl App {
         self.game_tag_exc.retain(|t| game_tags.contains(t));
         self.game_tags = game_tags.into_iter().collect();
         self.games = games;
-        items.sort_by(|a, b| b.added.cmp(&a.added).then_with(|| a.name.cmp(&b.name)));
+        sort_items(&mut items, self.sort_by, self.sort_desc);
         let ids: HashSet<String> = albums.iter().map(|a| a.id.clone()).collect();
 
         let mut cards: HashMap<Option<String>, AlbumCard> = albums
@@ -57,7 +57,9 @@ impl App {
                     photos: 0,
                     videos: 0,
                     cover: None,
+                    cover_at: 0,
                     latest: a.created,
+                    latest_date: 0,
                 })
             })
             .collect();
@@ -68,7 +70,9 @@ impl App {
             photos: 0,
             videos: 0,
             cover: None,
+            cover_at: 0,
             latest: 0,
+            latest_date: 0,
         });
         for it in &items {
             let key = Self::album_of(&ids, it).map(str::to_string);
@@ -78,8 +82,10 @@ impl App {
                 Kind::Video => c.videos += 1,
             }
             c.latest = c.latest.max(it.added);
-            if c.cover.is_none() {
+            c.latest_date = c.latest_date.max(it.modified);
+            if it.thumb.is_some() && (c.cover.is_none() || it.added > c.cover_at) {
                 c.cover = it.thumb.clone(); // newest item with a thumbnail
+                c.cover_at = it.added;
             }
         }
         for a in &albums {
@@ -89,7 +95,7 @@ impl App {
         }
         let unsorted = cards.remove(&None).unwrap();
         let mut list: Vec<AlbumCard> = cards.into_values().collect();
-        list.sort_by(|a, b| b.latest.cmp(&a.latest).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        sort_cards(&mut list, self.sort_by, self.sort_desc);
         if unsorted.photos + unsorted.videos > 0 {
             list.insert(0, unsorted);
         }
@@ -292,5 +298,86 @@ impl App {
                 }
             }
         }
+    }
+}
+
+/// Names with numbers in order: "IMG_2" before "IMG_10". Case-insensitive.
+pub(super) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let num = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut s = String::new();
+                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                        s.push(c);
+                        it.next();
+                    }
+                    s
+                };
+                let (na, nb) = (num(&mut a), num(&mut b));
+                let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
+                let o = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(x), Some(y)) => {
+                let o = x.to_lowercase().cmp(y.to_lowercase());
+                if o != Ordering::Equal {
+                    return o;
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
+fn sort_items(items: &mut [Item], by: crate::config::SortBy, desc: bool) {
+    use crate::config::SortBy;
+    items.sort_by(|a, b| {
+        let o = match by {
+            SortBy::Added => a.added.cmp(&b.added),
+            SortBy::Date => a.modified.cmp(&b.modified),
+            SortBy::Name => natural_cmp(&a.name, &b.name),
+        };
+        let o = if desc { o.reverse() } else { o };
+        o.then_with(|| natural_cmp(&a.name, &b.name))
+    });
+}
+
+/// Albums in the same order as media (Unsorted stays first).
+fn sort_cards(cards: &mut [AlbumCard], by: crate::config::SortBy, desc: bool) {
+    use crate::config::SortBy;
+    cards.sort_by(|a, b| {
+        let o = match by {
+            SortBy::Added => a.latest.cmp(&b.latest),
+            SortBy::Date => a.latest_date.cmp(&b.latest_date),
+            SortBy::Name => natural_cmp(&a.name, &b.name),
+        };
+        let o = if desc { o.reverse() } else { o };
+        o.then_with(|| natural_cmp(&a.name, &b.name))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::natural_cmp;
+    use std::cmp::Ordering;
+
+    #[test]
+    fn natural_order() {
+        assert_eq!(natural_cmp("IMG_2.jpg", "IMG_10.jpg"), Ordering::Less);
+        assert_eq!(natural_cmp("img_002", "IMG_2"), Ordering::Equal);
+        assert_eq!(natural_cmp("b", "A"), Ordering::Greater);
+        assert_eq!(natural_cmp("Trip", "Trip 2"), Ordering::Less);
+        let mut v = vec!["10", "9", "a1", "a10", "a2"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["9", "10", "a1", "a2", "a10"]);
     }
 }
