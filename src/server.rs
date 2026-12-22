@@ -26,6 +26,7 @@ use crate::index::{normalize_tag, Index, Kind};
 use crate::upload::{self, Uploads};
 use crate::object::{self, ObjectReader};
 use crate::shared::{Session, Shared};
+use crate::subs;
 
 const MAX_FAILS_PER_MIN: usize = 5;
 
@@ -228,6 +229,8 @@ fn space_routes(prefix: &str) -> Router<Arc<Web>> {
         .route(&r("/items"), get(items))
         .route(&r("/thumb/{id}"), get(thumb))
         .route(&r("/media/{id}"), get(media))
+        .route(&r("/subs/{id}"), get(subs_list))
+        .route(&r("/subs/{id}/{sub}"), get(subs_vtt))
         .route(&r("/albums"), post(album_create))
         .route(&r("/albums/{id}"), patch(album_patch).delete(album_delete))
         .route(&r("/items/move"), post(items_move))
@@ -457,7 +460,7 @@ async fn unlock(State(web): State<Arc<Web>>, headers: HeaderMap, Json(req): Json
             }
             None => {
                 let (master, index) = vault.unlock(&password)?;
-                st.set_session(Session { vault, master, index: Mutex::new(index) });
+                st.set_session(Session { vault, master, index: Mutex::new(index), subs: Default::default() });
                 st.private().ok_or_else(|| anyhow!("locked"))
             }
         }
@@ -493,6 +496,7 @@ pub fn playable(mime: &str) -> bool {
     matches!(
         mime,
         "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/bmp" | "image/avif" | "video/mp4" | "video/webm" | "video/quicktime"
+            | "video/x-matroska"
     )
 }
 
@@ -673,6 +677,85 @@ async fn media(State(web): State<Arc<Web>>, headers: HeaderMap, Path(id): Path<S
         h.insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")).unwrap());
     }
     Ok(no_store(r))
+}
+
+// ------------------------------------------------------------------ subtitles
+
+/// Sets the flag when the request goes away, so reading a large file stops too.
+struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Run `f` on the item's file on a blocking thread.
+async fn with_file<T: Send + 'static>(
+    st: &Arc<Shared>,
+    sess: &Arc<Session>,
+    id: &str,
+    f: impl FnOnce(subs::ObjectFile<Box<dyn Fn() -> bool + Send>>, &std::sync::atomic::AtomicBool) -> Result<T> + Send + 'static,
+) -> ApiResult<T> {
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _guard = StopOnDrop(stop.clone());
+    let (st, sess, id) = (st.clone(), sess.clone(), id.to_string());
+    tokio::task::spawn_blocking(move || {
+        let reader = ObjectReader::open(sess.key(), &id, &sess.vault.object_path(&id))?;
+        f(subs::ObjectFile::new(reader, stop.clone(), Box::new(move || st.is_current(&sess))), &stop)
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(ApiError::internal)
+}
+
+/// Subtitle files of a video, then the text tracks inside it.
+async fn subs_list(State(web): State<Arc<Web>>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Response> {
+    let sess = web.session(&headers)?;
+    let item = sess.find(&id).ok_or(ApiError::new(StatusCode::NOT_FOUND, "not_found"))?;
+    let mut list: Vec<Value> =
+        item.subs.iter().map(|s| json!({ "id": s.id, "label": subs::file_label(&item.name, &s.name), "lang": "", "file": true })).collect();
+    let mut silent = None;
+    if subs::has_tracks(&item.mime) {
+        // An unreadable header: the added files still work.
+        if let Ok(info) = with_file(&web.st, &sess, &item.id, |f, _| subs::info(f)).await {
+            list.extend(info.subs.iter().map(|t| json!({ "id": format!("t{}", t.number), "label": t.label, "lang": t.lang, "file": false })));
+            silent = info.silent;
+        }
+    }
+    Ok(no_store(Json(json!({ "subs": list, "silent": silent })).into_response()))
+}
+
+/// One subtitle as WebVTT.
+async fn subs_vtt(State(web): State<Arc<Web>>, headers: HeaderMap, Path((id, sub)): Path<(String, String)>) -> ApiResult<Response> {
+    let sess = web.session(&headers)?;
+    let missing = || ApiError::new(StatusCode::NOT_FOUND, "not_found");
+    let item = sess.find(&id).ok_or_else(missing)?;
+    let vtt = if let Some(s) = item.subs.into_iter().find(|s| s.id == sub) {
+        let sess = sess.clone();
+        tokio::task::spawn_blocking(move || object::read_all(sess.key(), &s.id, &sess.vault.object_path(&s.id)).map(|b| subs::to_vtt(&s.name, &b)))
+            .await
+            .map_err(ApiError::internal)?
+            .map_err(ApiError::internal)?
+    } else {
+        let track: u64 = sub.strip_prefix('t').and_then(|n| n.parse().ok()).filter(|_| subs::has_tracks(&item.mime)).ok_or_else(missing)?;
+        // Held while reading, so asking twice doesn't read the file twice.
+        let mut cache = sess.subs.lock().await;
+        let tracks = match cache.get(&item.id) {
+            Some(t) => t.clone(),
+            None => {
+                let t = Arc::new(with_file(&web.st, &sess, &item.id, subs::extract).await?);
+                if cache.len() >= 16 {
+                    cache.clear();
+                }
+                cache.insert(item.id.clone(), t.clone());
+                t
+            }
+        };
+        drop(cache);
+        tracks.get(&track).cloned().ok_or_else(missing)?
+    };
+    Ok(no_store(([(header::CONTENT_TYPE, "text/vtt; charset=utf-8")], vtt).into_response()))
 }
 
 // ------------------------------------------------------------------ editing
@@ -1089,7 +1172,7 @@ mod tests {
         assert_eq!(std::fs::read(public.vault.object_path(&id)).unwrap(), data, "public media is stored as-is");
         public.index.lock().unwrap().items.push(Item {
             id: id.clone(), name: "clip.mp4".into(), folder: String::new(), album: None, tags: vec!["beach".into()],
-            kind: Kind::Video, mime: "video/mp4".into(), size: data.len() as u64, added: 5, modified: 5, sha256: "x".into(), thumb: None,
+            kind: Kind::Video, mime: "video/mp4".into(), size: data.len() as u64, added: 5, modified: 5, sha256: "x".into(), thumb: None, subs: Vec::new(),
         });
         let (s, _, b) = call(&app, "GET", "/api/library", &friend, None, None).await;
         assert_eq!(s, StatusCode::OK);
@@ -1179,6 +1262,39 @@ mod tests {
             call(&app, "POST", "/api/login", "", Some(json!({"password": "nope"})), None).await;
         }
         assert_eq!(call(&app, "POST", "/api/login", "", Some(json!({"password": "nope"})), None).await.0, StatusCode::TOO_MANY_REQUESTS);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[tokio::test]
+    async fn mkv_subtitles() {
+        let (dir, st, app) = setup("websubs");
+        let me = login_cookies(&app).await;
+        unlock(&app, &me).await;
+        let mkv = include_bytes!("testdata/subs.mkv");
+        for (base, sess) in [("/api", st.public().unwrap()), ("/api/p", st.private().unwrap())] {
+            assert_eq!(upload(&app, base, &me, "Film.mkv", mkv, None).await["imported"], json!(1));
+            let item = sess.index.lock().unwrap().items[0].clone();
+            assert!(playable(&item.mime));
+            let file = sess.add_sub(&item.id, "Film.en.srt", b"1\n00:00:01,000 --> 00:00:02,000\nHi\n").unwrap().unwrap();
+            let uri = format!("{base}/subs/{}", item.id);
+            let (s, _, b) = call(&app, "GET", &uri, &me, None, None).await;
+            assert_eq!(s, StatusCode::OK);
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            let labels: Vec<_> = v["subs"].as_array().unwrap().iter().map(|s| s["label"].as_str().unwrap()).collect();
+            assert_eq!(labels, ["English", "Indonesian", "English (Signs)"]);
+            assert_eq!((&v["silent"], &v["subs"][0]["id"]), (&json!("AC-3"), &json!(file.id)));
+            for (i, want) in ["00:00:01.000 --> 00:00:02.000\nHi", "00:00:00.500 --> 00:00:01.500\nHalo <i>dunia</i>", "00:00:00.500 --> 00:00:01.500\nHello, you\nthere"].iter().enumerate() {
+                let (s, h, b) = call(&app, "GET", &format!("{uri}/{}", v["subs"][i]["id"].as_str().unwrap()), &me, None, None).await;
+                assert_eq!((s, h[header::CONTENT_TYPE].to_str().unwrap()), (StatusCode::OK, "text/vtt; charset=utf-8"));
+                assert_eq!(std::str::from_utf8(&b).unwrap(), format!("WEBVTT\n\n{want}\n\n"));
+            }
+            assert_eq!(call(&app, "GET", &format!("{uri}/t99"), &me, None, None).await.0, StatusCode::NOT_FOUND);
+            assert_eq!(call(&app, "GET", &uri, "", None, None).await.0, StatusCode::UNAUTHORIZED);
+        }
+        // Private subtitles need private.
+        let id = st.private().unwrap().index.lock().unwrap().items[0].id.clone();
+        let friend = login_cookies(&app).await;
+        assert_eq!(call(&app, "GET", &format!("/api/p/subs/{id}/t3"), &friend, None, None).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(&app, "GET", &format!("/api/subs/{id}/t3"), &friend, None, None).await.0, StatusCode::NOT_FOUND);
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]

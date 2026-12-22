@@ -1,6 +1,7 @@
 //! Photo/video viewer and mpv polling.
 
 use super::*;
+use crate::subs;
 
 impl App {
     pub(super) fn poll_player(&mut self, ctx: &egui::Context) {
@@ -19,6 +20,12 @@ impl App {
                 PlayerEvent::FileLoaded => {
                     if let Some(v) = &mut self.viewer {
                         v.loaded_at = Some(Instant::now());
+                        // The first added file is shown; the player picks among the video's own tracks.
+                        if let (Content::Mpv, Some(p)) = (&v.content, &self.player) {
+                            for (i, s) in v.item.subs.iter().enumerate() {
+                                let _ = p.add_sub(&s.id, &subs::file_label(&v.item.name, &s.name), i == 0);
+                            }
+                        }
                     }
                 }
                 PlayerEvent::EndFileError => {
@@ -186,6 +193,70 @@ impl App {
         }
     }
 
+    /// Add subtitle files to the playing video and show the last one.
+    pub(super) fn add_subs(&mut self, paths: &[PathBuf]) {
+        let Some((id, video)) = self.viewer.as_ref().map(|v| (v.item.id.clone(), v.item.name.clone())) else { return };
+        for path in paths {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let mut added = None;
+            let ok = self.op(|s| {
+                if std::fs::metadata(path)?.len() > subs::MAX_SIZE {
+                    anyhow::bail!("Subtitle file is too big");
+                }
+                added = s.add_sub(&id, &name, &std::fs::read(path)?)?;
+                Ok(())
+            });
+            match (added, &self.player) {
+                (Some(sub), Some(p)) => {
+                    if let Err(e) = p.add_sub(&sub.id, &subs::file_label(&video, &sub.name), true) {
+                        self.toast(format!("{e:#}"));
+                    }
+                }
+                (None, _) if ok => self.toast("This video already has that subtitle."),
+                _ => {}
+            }
+        }
+    }
+
+    /// Subtitle menu: off, the tracks, add a file.
+    fn ui_subs_menu(p: &Player, can_edit: bool, ui: &mut egui::Ui) -> Option<Action> {
+        let mut action = None;
+        ui.menu_button("CC", |ui| {
+            ui.set_min_width(220.0);
+            let tracks = p.sub_tracks();
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                if ui.selectable_label(!tracks.iter().any(|t| t.selected), "Off").clicked() {
+                    p.select_sub(None);
+                    ui.close_menu();
+                }
+                for t in &tracks {
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(t.selected, truncate(&t.label, 40)).clicked() {
+                            p.select_sub(Some(t.id));
+                            ui.close_menu();
+                        }
+                        if let Some(f) = t.file.as_ref().filter(|_| can_edit) {
+                            if ui.add(egui::Button::new(RichText::new(icon::CLOSE).color(MUTED)).frame(false)).on_hover_text("Remove from this video").clicked() {
+                                action = Some(Action::RemoveSub(t.id, f.clone()));
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                }
+            });
+            if can_edit {
+                ui.separator();
+                if ui.add(egui::Button::new("Add subtitle file…").frame(false)).clicked() {
+                    action = Some(Action::AddSub);
+                    ui.close_menu();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Subtitles (J)");
+        action
+    }
+
     // ------------------------------------------------------------ viewer UI
 
     pub(super) fn ui_viewer(&mut self, ctx: &egui::Context) {
@@ -339,6 +410,8 @@ impl App {
                         p.set_volume(self.video.volume - 5.0);
                     } else if i.key_pressed(Key::M) {
                         p.toggle_mute();
+                    } else if i.key_pressed(Key::J) {
+                        p.cycle_sub();
                     }
                 } else if i.key_pressed(Key::ArrowLeft) {
                     action = Some(Action::Step(-1));
@@ -363,6 +436,19 @@ impl App {
                 if let Some(id) = self.viewer.as_ref().map(|v| v.item.id.clone()) {
                     self.move_items(ctx, vec![id], t);
                 }
+            }
+            Some(Action::AddSub) => {
+                if let Some(files) = rfd::FileDialog::new().set_title("Subtitles").add_filter("Subtitles", subs::EXTENSIONS).pick_files() {
+                    self.add_subs(&files);
+                }
+            }
+            Some(Action::RemoveSub(track, file)) => {
+                if let Some(id) = self.viewer.as_ref().map(|v| v.item.id.clone()) {
+                    if let Some(p) = &self.player {
+                        p.remove_sub(track);
+                    }
+                    self.op(|s| s.remove_sub(&id, &file));
+                            }
             }
             Some(Action::Tag(t)) => self.tag_current(ctx, &[t], &[]),
             Some(Action::Untag(t)) => self.tag_current(ctx, &[], &[t]),
@@ -389,6 +475,7 @@ impl App {
     pub(super) fn ui_video_controls(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let Some(p) = &self.player else { return None };
         let st = self.video;
+        let can_edit = self.shared.private().is_some();
         let mut action = None;
         ui.horizontal(|ui| {
             if icon_button(ui, icon::PREV, "Previous (PgUp)").clicked() {
@@ -417,6 +504,9 @@ impl App {
                 let vi = if st.muted || st.volume <= 0.0 { icon::MUTED } else { icon::VOLUME };
                 if icon_button(ui, vi, "Mute (M)").clicked() {
                     p.toggle_mute();
+                }
+                if let Some(a) = Self::ui_subs_menu(p, can_edit, ui) {
+                    action = Some(a);
                 }
                 ui.add_space(6.0);
                 ui.label(RichText::new(fmt_time(st.duration)).monospace().color(MUTED));

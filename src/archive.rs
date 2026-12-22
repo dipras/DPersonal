@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 
-use crate::media;
+use crate::{media, subs};
 
 pub const EXTENSIONS: &[&str] = &["zip", "rar"];
 /// RAR entries larger than this are extracted to a temp file instead of memory.
@@ -70,14 +70,15 @@ pub struct Entry {
     pub size: u64,
 }
 
-/// Media entry? Skips folders, hidden files and macOS junk.
+/// Media or subtitle entry? Skips folders, hidden files and macOS junk.
 fn wanted(path: &str) -> Option<String> {
     let parts: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
     if parts.iter().any(|p| p.starts_with('.') || p.eq_ignore_ascii_case("__MACOSX")) {
         return None;
     }
     let name = parts.last()?.to_string();
-    media::classify(Path::new(&name)).map(|_| name)
+    let p = Path::new(&name);
+    (media::classify(p).is_some() || subs::is_sub(p)).then_some(name)
 }
 
 /// Media entries of an archive.

@@ -1,11 +1,14 @@
-import { useEffect, useReducer, useRef, useState } from 'react';
-import { api, mediaUrl, type Item } from './api';
-import { IconBack10, IconFullscreen, IconFwd10, IconMute, IconPause, IconPlay, IconVolume, Spinner } from './icons';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { api, mediaUrl, subUrl, type Item, type Sub } from './api';
+import { IconBack10, IconCheck, IconFullscreen, IconFwd10, IconMute, IconPause, IconPlay, IconVolume, Spinner } from './icons';
+import { openModal, Sheet, toast } from './modal';
 
 /** Where each video was left, until the page is closed. */
 const positions = new Map<string, number>();
 export const forgetPositions = () => positions.clear();
 const RETRIES = 3;
+/** Subtitles were turned off: keep them off for the next video too. */
+let subsOff = false;
 
 export const formatTime = (s: number) => {
   if (!Number.isFinite(s) || s < 0) s = 0;
@@ -19,7 +22,11 @@ export const seekBy = (v: HTMLVideoElement, d: number) => {
 };
 
 /** The picture only; the controls are drawn by the viewer. Reconnects at the same position after a dropped connection. */
-export function VideoSlide({ item, onVideo, onError }: { item: Item; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void }) {
+export function VideoSlide({ item, subs, sub, onVideo, onError }: {
+  item: Item; subs: Sub[]; sub: string | null; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
+}) {
+  const box = useRef<HTMLVideoElement | null>(null);
+  const [format, setFormat] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
   const [waiting, setWaiting] = useState(false);
@@ -28,8 +35,17 @@ export function VideoSlide({ item, onVideo, onError }: { item: Item; onVideo: (v
   const timer = useRef<number>();
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
+  // Only the chosen track is in the page: browsers turn on others by themselves.
+  const chosen = subs.find((s) => s.id === sub);
+  useEffect(() => {
+    const t = box.current?.querySelector('track');
+    if (t) t.track.mode = 'showing';
+  }, [chosen, attempt, failed]);
+  const attach = useCallback((v: HTMLVideoElement | null) => { box.current = v; onVideo(v); }, [onVideo]);
+
   const retry = () => { setFailed(false); setWaiting(false); setAttempt((a) => a + 1); };
-  const error = () => {
+  const error = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    setFormat(item.mime === 'video/x-matroska' && !played.current && (e.currentTarget.error?.code ?? 0) >= 3);
     errors.current++;
     if (played.current && errors.current <= RETRIES) {
       setWaiting(true);
@@ -37,42 +53,99 @@ export function VideoSlide({ item, onVideo, onError }: { item: Item; onVideo: (v
     } else { setWaiting(false); setFailed(true); onError(); }
   };
 
-  if (failed) return <LoadFailed onRetry={() => { errors.current = 0; retry(); }} />;
+  if (failed) return <LoadFailed text={format ? "This browser can't play this video. Open it on the laptop." : undefined} onRetry={() => { errors.current = 0; retry(); }} />;
   return (
     <>
-      <video key={attempt} ref={onVideo} className="media" playsInline autoPlay src={mediaUrl(item.id)}
+      <video key={attempt} ref={attach} className="media" playsInline autoPlay src={mediaUrl(item.id)}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget, at = positions.get(item.id) ?? 0;
           if (at > 1 && at < v.duration - 3) v.currentTime = at;
+          if (!v.videoWidth) toast("This browser can't show this video's picture. Open it on the laptop.");
         }}
         onPlaying={() => { played.current = true; errors.current = 0; }}
         onTimeUpdate={(e) => { if (e.currentTarget.currentTime > 0) positions.set(item.id, e.currentTarget.currentTime); }}
         onEnded={() => positions.delete(item.id)}
-        onError={error} />
+        onError={error}>
+        {chosen && <track key={chosen.id} default kind="subtitles" label={chosen.label} srcLang={chosen.lang || undefined} src={subUrl(item.id, chosen.id)} />}
+      </video>
       {waiting && <div className="reconnect">Reconnecting…</div>}
     </>
   );
 }
 
-export function LoadFailed({ onRetry }: { onRetry: () => void }) {
+export function LoadFailed({ text, onRetry }: { text?: string; onRetry: () => void }) {
   return (
     <div className="np-box">
-      <div>Couldn't load this.</div>
+      <div>{text ?? "Couldn't load this."}</div>
       <button className="btn" onPointerDown={(e) => e.stopPropagation()} onClick={onRetry}>Try again</button>
     </div>
   );
+}
+
+/** The subtitles of a video and the chosen one. Added files start by themselves; tracks inside the video on request. */
+export function useSubs(item: Item | null) {
+  const [state, setState] = useState<{ item: string; subs: Sub[]; sub: string | null }>({ item: '', subs: [], sub: null });
+  const id = item?.id;
+  useEffect(() => {
+    if (!id) return;
+    let live = true;
+    api.subs(id).then(({ subs, silent }) => {
+      if (!live) return;
+      setState({ item: id, subs, sub: subsOff ? null : subs.find((s) => s.file)?.id ?? null });
+      if (silent) toast(`Browsers can't play this video's sound (${silent}). Open it on the laptop.`);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [id]);
+  const mine = state.item === id;
+  return {
+    subs: mine ? state.subs : NONE, sub: mine ? state.sub : null,
+    pick: (sub: string | null) => { subsOff = sub === null; setState((s) => ({ ...s, sub })); },
+  };
+}
+const NONE: Sub[] = [];
+export type SubState = ReturnType<typeof useSubs>;
+
+export function subsMenu({ subs, sub, pick }: SubState) {
+  const choose = (id: string | null, close: () => void) => () => { pick(id); close(); };
+  openModal((ctl) => (
+    <Sheet title="Subtitles" onClose={ctl.close}>
+      <div className="sheet-scroll">
+        {[{ id: null, label: 'Off' }, ...subs].map((s) => (
+          <button key={s.id ?? ''} className="row" aria-pressed={s.id === sub} onClick={choose(s.id, ctl.close)}>
+            <span className="row-main">{s.label}</span>{s.id === sub && <IconCheck />}
+          </button>
+        ))}
+      </div>
+    </Sheet>
+  ));
+}
+
+/** Loading state of the chosen track: large files take a few seconds. */
+function useSubLoading(v: HTMLVideoElement, sub: string | null) {
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    const t = sub === null ? null : v.querySelector('track');
+    if (!t || t.readyState >= 2) { setLoading(false); return; }
+    setLoading(true);
+    const done = () => setLoading(false);
+    const fail = () => { setLoading(false); toast("Couldn't load the subtitles."); };
+    t.addEventListener('load', done); t.addEventListener('error', fail);
+    return () => { t.removeEventListener('load', done); t.removeEventListener('error', fail); };
+  }, [v, sub]);
+  return loading;
 }
 
 const EVENTS = ['timeupdate', 'durationchange', 'play', 'pause', 'ended', 'seeking', 'seeked', 'volumechange', 'ratechange', 'waiting', 'playing', 'canplay'];
 const SPEEDS = [1, 1.25, 1.5, 2, 0.5];
 const HIDE_AFTER = 3000;
 
-export function VideoControls({ v, visible, setVisible, onFullscreen }: {
-  v: HTMLVideoElement; visible: boolean; setVisible: (b: boolean) => void; onFullscreen: () => void;
+export function VideoControls({ v, subs, visible, setVisible, onFullscreen }: {
+  v: HTMLVideoElement; subs: SubState; visible: boolean; setVisible: (b: boolean) => void; onFullscreen: () => void;
 }) {
   const [, tick] = useReducer((n: number) => n + 1, 0);
   const [poke, touch] = useReducer((n: number) => n + 1, 0);
   const [scrub, setScrub] = useState<number | null>(null);
+  const subLoading = useSubLoading(v, subs.sub);
   const scrubRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -119,6 +192,9 @@ export function VideoControls({ v, visible, setVisible, onFullscreen }: {
       <div className="vtime" onClickCapture={touch}>
         <div className="vtime-row">
           <span className="vclock">{formatTime(now)} <span>/ {formatTime(dur)}</span></span>
+          {subs.subs.length > 0 && (
+            <button className={'icon-btn cc' + (subs.sub !== null ? ' on' : '')} onClick={() => subsMenu(subs)} aria-label="Subtitles">{subLoading ? <Spinner /> : 'CC'}</button>
+          )}
           <button className="icon-btn speed" onClick={nextSpeed} aria-label="Playback speed">{v.playbackRate}×</button>
           <button className="icon-btn" onClick={() => { v.muted = !v.muted; }} aria-label={v.muted ? 'Unmute' : 'Mute'}>{v.muted ? <IconMute /> : <IconVolume />}</button>
           <button className="icon-btn" onClick={onFullscreen} aria-label="Fullscreen"><IconFullscreen /></button>

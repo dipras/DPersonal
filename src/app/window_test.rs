@@ -55,6 +55,8 @@ impl eframe::App for Harness {
             2 if waited > Duration::from_millis(3000) => {
                 assert!(matches!(self.app.viewer.as_ref().unwrap().content, Content::Mpv), "{:?}", self.app.player_error);
                 assert!(self.app.video.pos > 0.5, "video isn't playing");
+                let subs = self.app.player.as_ref().unwrap().sub_tracks();
+                assert!(subs.len() == 1 && subs[0].selected && subs[0].label == "Indonesian", "{subs:?}");
                 snap();
                 self.next();
             }
@@ -95,7 +97,9 @@ fn window_plays_video_and_reopens() {
     crate::library::setup(&shared, &dir.join("lib"), false).unwrap();
     let src = dir.join("sample.mp4");
     crate::player::tests::sample_video(&src);
-    importer::run(shared.clone(), vec![src], None);
+    let srt = dir.join("sample.id.srt");
+    std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:10,000\nHalo dunia\n").unwrap();
+    importer::run(shared.clone(), vec![src, srt], None);
 
     // Twice: the window can be reopened while the server runs in the background.
     for round in 0..2 {

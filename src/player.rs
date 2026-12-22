@@ -349,7 +349,9 @@ unsafe extern "C" fn stream_open(user: *mut c_void, uri: *mut c_char, info: *mut
             return None;
         }
         let sess = shared.session()?;
-        sess.find(&id)?;
+        if !sess.has_media(&id) {
+            return None;
+        }
         let reader = ObjectReader::open(sess.key(), &id, &sess.vault.object_path(&id)).ok()?;
         Some(Box::new(VaultStream { shared, sess, reader, pos: 0, cache: None }))
     }));
@@ -467,6 +469,16 @@ pub struct VideoState {
     pub muted: bool,
 }
 
+/// A subtitle track of the playing video.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubTrack {
+    pub id: i64,
+    pub label: String,
+    pub selected: bool,
+    /// Object id, for a subtitle file added to the video.
+    pub file: Option<String>,
+}
+
 /// The app window's HWND.
 #[cfg(windows)]
 pub type VideoHost = isize;
@@ -522,6 +534,7 @@ impl Player {
             ("ytdl", "no"),
             ("load-scripts", "no"),
             ("resume-playback", "no"),
+            ("sub-auto", "no"), // added by the app
             ("save-position-on-quit", "no"),
             ("cache", "yes"),
             ("cache-on-disk", "no"), // RAM only
@@ -662,6 +675,47 @@ impl Player {
     pub fn set_volume(&self, v: f64) {
         let _ = self.inner.command(&["set", "volume", &format!("{:.0}", v.clamp(0.0, 130.0))]);
         let _ = self.inner.command(&["set", "mute", "no"]);
+    }
+
+    pub fn sub_tracks(&self) -> Vec<SubTrack> {
+        let s = |n: String| self.inner.get_string(&n);
+        let count: usize = s("track-list/count".into()).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut out = Vec::new();
+        for i in 0..count {
+            let f = |k: &str| s(format!("track-list/{i}/{k}"));
+            if f("type").as_deref() != Some("sub") {
+                continue;
+            }
+            let Some(id) = f("id").and_then(|v| v.parse().ok()) else { continue };
+            let file = f("external-filename").and_then(|u| u.strip_prefix("vault://").map(str::to_string));
+            let title = f("title");
+            let label = match (&file, title) {
+                (Some(_), Some(t)) => t,
+                (_, t) => crate::subs::track_label(t.as_deref(), f("lang").as_deref(), out.len() as u64 + 1),
+            };
+            out.push(SubTrack { id, label, selected: f("selected").as_deref() == Some("yes"), file });
+        }
+        out
+    }
+
+    /// Load a subtitle file (object `id`) for the current video.
+    pub fn add_sub(&self, id: &str, label: &str, select: bool) -> Result<()> {
+        self.inner.command(&["sub-add", &format!("vault://{id}"), if select { "select" } else { "auto" }, label])
+    }
+
+    pub fn remove_sub(&self, track: i64) {
+        let _ = self.inner.command(&["sub-remove", &track.to_string()]);
+    }
+
+    /// Show a subtitle track; None = off.
+    pub fn select_sub(&self, track: Option<i64>) {
+        let _ = self.inner.command(&["set", "sid", &track.map_or("no".into(), |t| t.to_string())]);
+        let _ = self.inner.command(&["set", "sub-visibility", "yes"]);
+    }
+
+    /// Next subtitle track, then off.
+    pub fn cycle_sub(&self) {
+        let _ = self.inner.command(&["cycle", "sub"]);
     }
 
     pub fn toggle_mute(&self) {
@@ -871,9 +925,10 @@ pub mod tests {
             modified: 0,
             sha256: String::new(),
             thumb: None,
+            subs: Vec::new(),
         });
         let shared = Arc::new(Shared::new());
-        shared.set_session(Session { vault, master, index: Mutex::new(index) });
+        shared.set_session(Session { vault, master, index: Mutex::new(index), subs: Default::default() });
         shared.desktop_private.store(true, std::sync::atomic::Ordering::SeqCst);
 
         // 2. Play via vault:// (headless): duration, seek, clean EOF.
@@ -897,6 +952,42 @@ pub mod tests {
         assert_eq!(p.prop("track-list/0/codec").as_deref(), Some("mpeg4"));
         p.cmd(&["seek", "50", "absolute-percent"]);
         assert_eq!(p.wait_for(MPV_EVENT_END_FILE, 30.0), 0, "should end with EOF, not error");
+
+        // MKV: its own subtitle tracks, and a subtitle file from the vault (no extension there, found by content).
+        let sess = shared.session().unwrap();
+        let mkv = include_bytes!("testdata/subs.mkv");
+        let mid = crypto::random_id();
+        object::encrypt_to(sess.key(), &mid, &mkv[..], mkv.len() as u64, &sess.vault.object_path(&mid)).unwrap();
+        let mut item = sess.find(&id).unwrap();
+        item.id = mid.clone();
+        sess.index.lock().unwrap().items.push(item);
+        for (name, text) in [
+            ("a.srt", "1\n00:00:00,000 --> 00:00:02,000\nFrom a file\n"),
+            ("a.vtt", "WEBVTT\n\n00:00.000 --> 00:02.000\nFrom a file\n"),
+            ("a.ass", "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,From a file\n"),
+        ] {
+            let file = sess.add_sub(&mid, name, text.as_bytes()).unwrap().unwrap();
+            p.cmd(&["set", "pause", "yes"]);
+            p.cmd(&["loadfile", &format!("vault://{mid}")]);
+            p.wait_for(MPV_EVENT_FILE_LOADED, 20.0);
+            p.cmd(&["sub-add", &format!("vault://{}", file.id), "select", "Mine"]);
+            let subs: Vec<String> = (0..5).filter(|i| p.prop(&format!("track-list/{i}/type")).as_deref() == Some("sub")).map(|i| i.to_string()).collect();
+            assert_eq!(subs.len(), 3, "{name}");
+            let last = format!("track-list/{}", subs[2]);
+            assert_eq!(p.prop(&format!("{last}/title")).as_deref(), Some("Mine"));
+            assert_eq!(p.prop(&format!("{last}/selected")).as_deref(), Some("yes"));
+            assert_eq!(p.prop(&format!("{last}/external-filename")), Some(format!("vault://{}", file.id)));
+            p.cmd(&["seek", "1", "absolute+exact"]);
+            let start = std::time::Instant::now();
+            while p.prop("sub-text").as_deref() != Some("From a file") {
+                assert!(start.elapsed().as_secs() < 10, "{name}: {:?}", p.prop("sub-text"));
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            p.cmd(&["stop"]);
+            p.wait_for(MPV_EVENT_END_FILE, 20.0);
+        }
+        p.cmd(&["set", "pause", "no"]);
+        drop(sess);
 
         // 3. Unknown id must fail.
         p.cmd(&["loadfile", &format!("vault://{}", crypto::random_id())]);

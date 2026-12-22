@@ -105,7 +105,7 @@ fn game_letters_are_unique() {
     let dir = tmp_dir("games");
     let v = Vault::new(dir.join("v"));
     let (master, index) = v.create("test-password").unwrap();
-    let sess = Session { vault: v.clone(), master, index: Mutex::new(index) };
+    let sess = Session { vault: v.clone(), master, index: Mutex::new(index), subs: Default::default() };
     let game = |id: &str, letter: Option<char>| Game {
         id: id.into(),
         name: id.into(),
@@ -162,9 +162,10 @@ fn item_tags_persist_and_clear_on_move_to_album() {
             modified: 0,
             sha256: id.into(),
             thumb: None,
+            subs: Vec::new(),
         });
     }
-    let sess = Session { vault: v.clone(), master, index: Mutex::new(index) };
+    let sess = Session { vault: v.clone(), master, index: Mutex::new(index), subs: Default::default() };
     let ids = vec!["a".to_string(), "b".to_string()];
     let (beach, sun) = ("beach".to_string(), "sun".to_string());
 
@@ -194,7 +195,7 @@ fn archives_import_as_albums() {
     let (master, index) = v.create("test-password").unwrap();
     let st = Arc::new(Shared::new());
     st.config.lock().unwrap().delete_after_import = true; // in memory only
-    st.set_session(Session { vault: v.clone(), master, index: std::sync::Mutex::new(index) });
+    st.set_session(Session { vault: v.clone(), master, index: std::sync::Mutex::new(index), subs: Default::default() });
     st.desktop_private.store(true, std::sync::atomic::Ordering::SeqCst);
 
     let src = dir.join("src");
@@ -255,5 +256,59 @@ fn archives_import_as_albums() {
     }
     assert!(!v.root.join(".tmp").exists());
     drop(idx);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn subtitles_import_with_their_video() {
+    use crate::shared::Shared;
+    use std::io::Write;
+    use std::sync::Arc;
+
+    const SRT: &str = "1\n00:00:01,000 --> 00:00:02,000\n";
+    let dir = tmp_dir("subs");
+    let st = Arc::new(Shared::for_test(&dir));
+    crate::library::setup(&st, &dir.join("lib"), false).unwrap();
+    st.config.lock().unwrap().delete_after_import = true;
+    let src = dir.join("Films");
+    fs::create_dir_all(&src).unwrap();
+    for (i, n) in ["Film.mkv", "Film 2.mkv"].iter().enumerate() {
+        fs::write(src.join(n), &sample(4000)[i..]).unwrap();
+    }
+    for n in ["Film.en.srt", "Film 2.srt", "Nothing.srt"] {
+        fs::write(src.join(n), format!("{SRT}{n}\n")).unwrap();
+    }
+    {
+        // The subtitle comes first in the archive.
+        let mut w = zip::ZipWriter::new(fs::File::create(src.join("Trip.zip")).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        for (n, data) in [("clip.id.srt", format!("{SRT}Halo\n").into_bytes()), ("clip.mp4", sample(5000)[7..].to_vec())] {
+            w.start_file(n, o).unwrap();
+            w.write_all(&data).unwrap();
+        }
+        w.finish().unwrap();
+    }
+    crate::importer::run(st.clone(), vec![src.clone()], None);
+    let p = st.progress.lock().unwrap().clone().unwrap();
+    assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
+    assert!(p.errors[0].starts_with("Nothing.srt"), "{:?}", p.errors);
+    let left: Vec<String> = fs::read_dir(&src).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(left, vec!["Nothing.srt"], "only the unmatched file stays");
+
+    let sess = st.public().unwrap();
+    let index = sess.vault.open_plain().unwrap();
+    let item = |n: &str| index.items.iter().find(|i| i.name == n).unwrap().clone();
+    for (video, sub) in [("Film.mkv", "Film.en.srt"), ("Film 2.mkv", "Film 2.srt"), ("clip.mp4", "clip.id.srt")] {
+        assert_eq!(item(video).subs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec![sub]);
+    }
+    let film = item("Film.mkv");
+    let path = sess.vault.object_path(&film.subs[0].id);
+    assert!(path.is_file());
+    assert!(sess.add_sub(&film.id, "again.srt", &fs::read(&path).unwrap()).unwrap().is_none(), "same content is skipped");
+    let more = sess.add_sub(&film.id, "more.srt", format!("{SRT}More\n").as_bytes()).unwrap().unwrap();
+    assert!(sess.has_media(&more.id));
+    sess.remove_sub(&film.id, &more.id).unwrap();
+    assert!(!sess.vault.object_path(&more.id).exists() && !sess.has_media(&more.id));
+    sess.delete_items(&[film.id]).unwrap();
+    assert!(!path.exists(), "subtitles go with the video");
     fs::remove_dir_all(dir).unwrap();
 }

@@ -26,10 +26,11 @@ impl App {
     }
 
     pub(super) fn pick_files(&mut self) {
-        let all: Vec<&str> = crate::media::EXTENSIONS.iter().chain(crate::archive::EXTENSIONS).copied().collect();
+        let all: Vec<&str> = crate::media::EXTENSIONS.iter().chain(crate::archive::EXTENSIONS).chain(crate::subs::EXTENSIONS).copied().collect();
         let picker = rfd::FileDialog::new()
-            .add_filter("Media and archives", &all)
+            .add_filter("Media, subtitles and archives", &all)
             .add_filter("Media", crate::media::EXTENSIONS)
+            .add_filter("Subtitles", crate::subs::EXTENSIONS)
             .add_filter("ZIP / RAR", crate::archive::EXTENSIONS);
         if let Some(files) = picker.pick_files() {
             self.start_import(files);
@@ -46,6 +47,11 @@ impl App {
     pub(super) fn handle_drop(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         let games = self.place == Place::Games;
+        // On a playing video: subtitles for it.
+        let subs: Vec<PathBuf> = dropped.iter().filter(|p| crate::subs::is_sub(p)).cloned().collect();
+        if !subs.is_empty() && self.viewer.as_ref().is_some_and(|v| matches!(v.content, Content::Mpv)) {
+            self.add_subs(&subs);
+        }
         if !dropped.is_empty() && self.viewer.is_none() {
             if games {
                 match dropped.into_iter().find(|p| p.is_dir() || crate::archive::format(p).is_some()) {

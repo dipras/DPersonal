@@ -159,6 +159,9 @@ enum Action {
     SetCover,
     Tag(String),
     Untag(String),
+    AddSub,
+    /// Player track, object id.
+    RemoveSub(i64, String),
 }
 
 enum SelAction {

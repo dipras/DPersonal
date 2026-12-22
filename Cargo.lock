@@ -1146,7 +1146,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "dpersonal"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1154,12 +1154,14 @@ dependencies = [
  "axum",
  "axum-server",
  "eframe",
+ "flate2",
  "futures-util",
  "hex",
  "hkdf",
  "image",
  "libc",
  "libloading",
+ "matroska-demuxer",
  "qrcode",
  "rand 0.8.8",
  "raw-window-handle",
@@ -2322,6 +2324,12 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
+
+[[package]]
+name = "matroska-demuxer"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb23384e6bf1431427b45e7db9574146e948ef0cd975018693e6f53eb6d44199"
 
 [[package]]
 name = "memchr"

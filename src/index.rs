@@ -35,6 +35,18 @@ pub struct Item {
     pub sha256: String,
     #[serde(default)]
     pub thumb: Option<String>,
+    /// Subtitle files added to a video.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subs: Vec<Sub>,
+}
+
+/// A subtitle file (object `id`).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Sub {
+    pub id: String,
+    /// Original file name.
+    pub name: String,
+    pub sha256: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -23,6 +23,7 @@ mod object;
 mod player;
 mod server;
 mod shared;
+mod subs;
 mod thumbs;
 mod upload;
 mod vault;

@@ -85,7 +85,7 @@ Needs login. Items sorted newest first (`modified` desc).
 - `kind`: `"image"` or `"video"`.
 - `thumb`: thumbnail id or null (videos get one after first playback on the laptop).
 - `tags`: own tags (only Unsorted items have them; album items use the album's tags).
-- `playable`: false when Android Chrome can't show it (HEIC, TIFF, MKV, AVI, WMV, ...).
+- `playable`: false when Android Chrome can't show it (HEIC, TIFF, AVI, WMV, ...).
   Show the tile with a badge and, when opened, a "Can't open on phone" message instead of the media.
 
 ## GET /api/thumb/{thumbId}
@@ -94,6 +94,23 @@ Needs login. JPEG (max ~400 px). `Cache-Control: no-store`.
 ## GET /api/media/{itemId}
 Needs login. The original file, `Content-Type` = item mime. Supports `Range` (206) for video seeking.
 Use it directly as `<img src>` / `<video src>`; cookies are sent automatically.
+
+MKV is sent as it is: Chrome plays it when the formats inside are ones it knows (H.264, VP9, AV1 with AAC, MP3, Opus, ...).
+Safari doesn't open MKV.
+
+## GET /api/subs/{itemId}
+Needs login. Subtitles of a video.
+```json
+{ "subs": [ { "id": "9c1f..", "label": "Indonesian", "lang": "", "file": true },
+            { "id": "t3", "label": "English (Signs)", "lang": "eng", "file": false } ],
+  "silent": null }
+```
+- `file`: a subtitle file added to the video; otherwise a text track inside the MKV/WebM.
+- `silent`: name of the audio format (`"AC-3"`, `"DTS"`, ...) when browsers can't play any of the audio tracks, else null.
+
+## GET /api/subs/{itemId}/{subId}
+Needs login. The subtitle as WebVTT, for `<track src>`. The first request for a track inside a large MKV takes
+a few seconds (the whole file is read); after that all its tracks are kept in memory.
 
 ## Editing (owner only: private unlocked on this device)
 Every edit returns `{ "ok": true }` (or the noted body) and is visible on the laptop immediately.
@@ -114,7 +131,7 @@ Chunked and resumable while the app keeps running. Chunks are encrypted while st
 laptop stores (library: as plain files, private: encrypted), verifies and indexes them (dedup: identical content is skipped).
 Accepted: photos/videos (same extensions as the desktop: jpg jpeg jfif png gif webp bmp avif heic heif tif tiff
 mp4 m4v webm mov mkv avi wmv flv 3gp ts m2ts mts mpg mpeg ogv) and `.zip` / `.rar` (each archive becomes an
-album named after it; `album` is ignored for archives).
+album named after it; `album` is ignored for archives). Subtitles are accepted inside archives, next to their video.
 
 1. `POST /api/uploads` `{ "name": "VID_1.mp4", "size": 123456789, "modified": 1734000000, "album": "<albumId>" | null }`
    → `{ "id": "u1...", "chunk_size": 8388608 }`. `modified` = `file.lastModified / 1000` (seconds).

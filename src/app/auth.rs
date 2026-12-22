@@ -174,14 +174,14 @@ impl App {
             let res = if create {
                 vault.create(&pw).map(|(master, index)| {
                     crate::library::hide(&vault.root);
-                    st.set_session(Session { vault, master, index: Mutex::new(index) });
+                    st.set_session(Session { vault, master, index: Mutex::new(index), subs: Default::default() });
                 })
             } else {
                 match st.private() {
                     // Already unlocked (from the phone): just check.
                     Some(_) => vault.verify(&pw).map(|_| st.touch()),
                     None => vault.unlock(&pw).map(|(master, index)| {
-                        st.set_session(Session { vault, master, index: Mutex::new(index) });
+                        st.set_session(Session { vault, master, index: Mutex::new(index), subs: Default::default() });
                     }),
                 }
             };

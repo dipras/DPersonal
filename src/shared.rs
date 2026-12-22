@@ -14,8 +14,9 @@ use crate::config::Config;
 use crate::crypto::{self, Key};
 use crate::games::Mount;
 use crate::importer::Progress;
-use crate::index::{Game, Index, Item};
+use crate::index::{Game, Index, Item, Kind, Sub};
 use crate::object;
+use crate::subs;
 use crate::vault::Vault;
 
 pub fn now() -> u64 {
@@ -30,6 +31,8 @@ pub struct Session {
     pub vault: Vault,
     pub master: Key,
     pub index: Mutex<Index>,
+    /// Subtitles read out of MKV files for the web app, by item id. Gone when the vault locks.
+    pub subs: tokio::sync::Mutex<HashMap<String, Arc<subs::Tracks>>>,
 }
 
 impl Session {
@@ -66,6 +69,50 @@ impl Session {
         if let Some(o) = old {
             let _ = fs::remove_file(self.vault.object_path(&o));
         }
+        Ok(())
+    }
+
+    /// A video, or a subtitle file of one: what the player may open.
+    pub fn has_media(&self, id: &str) -> bool {
+        self.index.lock().unwrap().items.iter().any(|it| it.id == id || it.subs.iter().any(|s| s.id == id))
+    }
+
+    /// Add a subtitle file to a video. None if the video already has it.
+    pub fn add_sub(&self, item_id: &str, name: &str, data: &[u8]) -> Result<Option<Sub>> {
+        subs::check(name, data)?;
+        let id = crypto::random_id();
+        let path = self.vault.object_path(&id);
+        let sha256 = hex::encode(object::encrypt_to(self.key(), &id, data, data.len() as u64, &path)?);
+        let sub = Sub { id, name: name.to_string(), sha256 };
+        let res = self.mutate(|idx| {
+            let Some(it) = idx.items.iter_mut().find(|it| it.id == item_id && it.kind == Kind::Video) else { bail!("video not found") };
+            if it.subs.iter().any(|s| s.sha256 == sub.sha256) {
+                return Ok(None);
+            }
+            it.subs.push(sub.clone());
+            Ok(Some(sub))
+        });
+        if !matches!(res, Ok(Some(_))) {
+            // Not saved: forget it again.
+            if let Some(it) = self.index.lock().unwrap().items.iter_mut().find(|it| it.id == item_id) {
+                it.subs.retain(|s| self.vault.object_path(&s.id) != path);
+            }
+            let _ = fs::remove_file(&path);
+        }
+        res
+    }
+
+    pub fn remove_sub(&self, item_id: &str, sub_id: &str) -> Result<()> {
+        self.mutate(|idx| {
+            let it = idx.items.iter_mut().find(|it| it.id == item_id).ok_or_else(|| anyhow::anyhow!("video not found"))?;
+            let n = it.subs.len();
+            it.subs.retain(|s| s.id != sub_id);
+            if it.subs.len() == n {
+                bail!("subtitle not found");
+            }
+            Ok(())
+        })?;
+        let _ = fs::remove_file(self.vault.object_path(sub_id));
         Ok(())
     }
 
@@ -273,8 +320,8 @@ impl Session {
         self.save_index()?;
         for it in removed {
             let _ = fs::remove_file(self.vault.object_path(&it.id));
-            if let Some(t) = it.thumb {
-                let _ = fs::remove_file(self.vault.object_path(&t));
+            for o in it.thumb.iter().chain(it.subs.iter().map(|s| &s.id)) {
+                let _ = fs::remove_file(self.vault.object_path(o));
             }
         }
         Ok(())
@@ -414,7 +461,7 @@ impl Shared {
             return Ok(false);
         }
         let index = lib.open_plain()?;
-        *self.public.write().unwrap() = Some(Arc::new(Session { vault: lib, master: zeroize::Zeroizing::new([0; 32]), index: Mutex::new(index) }));
+        *self.public.write().unwrap() = Some(Arc::new(Session { vault: lib, master: zeroize::Zeroizing::new([0; 32]), index: Mutex::new(index), subs: Default::default() }));
         self.bump_index();
         Ok(true)
     }

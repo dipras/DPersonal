@@ -8,6 +8,9 @@ export interface Item {
   id: string; name: string; kind: 'image' | 'video'; mime: string; size: number;
   added: number; modified: number; thumb: string | null; album: string; tags: string[]; playable: boolean;
 }
+export interface Sub { id: string; label: string; lang: string; file: boolean }
+/** `silent`: the audio format, when browsers can't play it. */
+export interface Subs { subs: Sub[]; silent: string | null }
 export interface Status { authed: boolean; private: boolean; library: boolean }
 export type Space = 'library' | 'private';
 
@@ -87,6 +90,8 @@ export const api = {
   library: () => request<Library>(baseOf(space) + '/library'),
   items: (album: string) => request<Item[]>(baseOf(space) + '/items?album=' + encodeURIComponent(album)),
 
+  subs: (item: string) => request<Subs>(baseOf(space) + '/subs/' + encodeURIComponent(item)),
+
   createAlbum: (name: string) => post<{ id: string }>(baseOf(space) + '/albums', { name }),
   patchAlbum: (id: string, body: { name?: string; tags?: string[]; cover?: string }) =>
     send<{ ok: true }>('PATCH', baseOf(space) + '/albums/' + encodeURIComponent(id), body),
@@ -114,3 +119,4 @@ export const api = {
 };
 export const thumbUrl = (id: string) => baseOf(space) + '/thumb/' + encodeURIComponent(id);
 export const mediaUrl = (id: string) => baseOf(space) + '/media/' + encodeURIComponent(id);
+export const subUrl = (item: string, sub: string) => baseOf(space) + '/subs/' + encodeURIComponent(item) + '/' + encodeURIComponent(sub);

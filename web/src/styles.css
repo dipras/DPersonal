@@ -122,7 +122,11 @@ h1 { font-size: 20px; margin: 0; }
 .vtime-row { display: flex; align-items: center; }
 .vclock { flex: 1; font-size: 14px; font-variant-numeric: tabular-nums; }
 .vclock span { color: #c5cad5; }
-.speed { font-size: 14px; font-weight: 600; }
+.speed, .cc { font-size: 14px; font-weight: 600; }
+.cc.on { color: var(--accent); }
+/* Subtitles move up while the controls are showing. */
+.media::-webkit-media-text-track-container { transition: transform .2s; }
+.viewer.bar .media::-webkit-media-text-track-container { transform: translateY(calc(-104px - var(--sab))); }
 .scrub { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 36px; margin: 0; background: none; cursor: pointer; touch-action: none; }
 .scrub::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--p), rgba(255,255,255,.35) var(--p)); }
 .scrub::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--p), rgba(255,255,255,.35) var(--p)); }

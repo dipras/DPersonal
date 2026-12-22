@@ -5,6 +5,7 @@
 //!   file                → the target album (current album, or Unsorted)
 //!   folder              → media directly inside goes to an album named after the folder
 //!   folder/child/...    → each child folder becomes its own album (deeper levels merge into it)
+//! Subtitle files go to the video with the same name ("Film.mkv" + "Film.en.srt"), after the videos are in.
 
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
@@ -21,6 +22,7 @@ use crate::index::{Item, Kind};
 use crate::media;
 use crate::object;
 use crate::shared::{now, Session, Shared};
+use crate::subs;
 use crate::thumbs;
 
 #[derive(Clone, Default, Debug)]
@@ -107,18 +109,22 @@ pub enum Dest {
 
 /// Expand picked/dropped paths into (file, destination).
 pub fn plan(paths: &[PathBuf], target: Option<String>) -> Vec<(PathBuf, Dest)> {
+    plan_files(paths, target, &|p| media::classify(p).is_some())
+}
+
+fn plan_files(paths: &[PathBuf], target: Option<String>, wanted: &dyn Fn(&Path) -> bool) -> Vec<(PathBuf, Dest)> {
     let mut out = Vec::new();
     for p in paths {
         if p.is_dir() {
             let name = folder_name(p);
-            for (f, sub) in scan_dir(p) {
+            for (f, sub) in scan_dir(p, wanted) {
                 let dest = match sub {
                     Some(child) => Dest::Named(child),
                     None => Dest::Named(name.clone()),
                 };
                 out.push((f, dest));
             }
-        } else if p.is_file() && media::classify(p).is_some() {
+        } else if p.is_file() && wanted(p) {
             out.push((p.clone(), Dest::Album(target.clone())));
         }
     }
@@ -131,14 +137,14 @@ fn folder_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Untitled".into())
 }
 
-/// Media under `root`, with the name of the top-level child folder it lives in (None = directly in root).
-fn scan_dir(root: &Path) -> Vec<(PathBuf, Option<String>)> {
+/// Wanted files under `root`, with the name of the top-level child folder it lives in (None = directly in root).
+fn scan_dir(root: &Path, wanted: &dyn Fn(&Path) -> bool) -> Vec<(PathBuf, Option<String>)> {
     let mut out = Vec::new();
-    walk(root, None, &mut out);
+    walk(root, None, wanted, &mut out);
     out
 }
 
-fn walk(dir: &Path, child: Option<&str>, out: &mut Vec<(PathBuf, Option<String>)>) {
+fn walk(dir: &Path, child: Option<&str>, wanted: &dyn Fn(&Path) -> bool, out: &mut Vec<(PathBuf, Option<String>)>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
         if entry.file_name().to_string_lossy().starts_with('.') {
@@ -148,8 +154,8 @@ fn walk(dir: &Path, child: Option<&str>, out: &mut Vec<(PathBuf, Option<String>)
         let Ok(ft) = entry.file_type() else { continue };
         if ft.is_dir() {
             let name = child.map(str::to_string).unwrap_or_else(|| folder_name(&p));
-            walk(&p, Some(&name), out);
-        } else if ft.is_file() && media::classify(&p).is_some() {
+            walk(&p, Some(&name), wanted, out);
+        } else if ft.is_file() && wanted(&p) {
             out.push((p, child.map(str::to_string)));
         }
     }
@@ -181,6 +187,30 @@ pub fn run(st: Arc<Shared>, paths: Vec<PathBuf>, target: Option<String>) {
 enum Unit {
     File(PathBuf, Dest, u64),
     Archive(PathBuf, Vec<archive::Entry>),
+    Sub(PathBuf, Dest, u64),
+}
+
+/// Store a subtitle file with the video it is named after: in `dest`, else anywhere. Ok(true) if it was already there.
+fn attach_sub(sess: &Session, name: &str, data: &[u8], dest: &Dest) -> Result<bool> {
+    let id = {
+        let idx = sess.index.lock().unwrap();
+        let album = match dest {
+            Dest::Album(a) => Some(a.clone()),
+            Dest::Named(n) => idx.album_by_name(n).map(|a| Some(a.id.clone())),
+        };
+        let all: Vec<&Item> = idx.items.iter().filter(|i| i.kind == Kind::Video && subs::matches(&i.name, name)).collect();
+        let here: Vec<&Item> = all.iter().copied().filter(|i| album.as_ref() == Some(&i.album)).collect();
+        let found = if here.is_empty() { all } else { here };
+        // "Film 2.srt" fits "Film 2.mkv" better than "Film.mkv".
+        let stem = |i: &Item| Path::new(&i.name).file_stem().map_or(0, |s| s.len());
+        let best = found.iter().map(|i| stem(i)).max().ok_or_else(|| anyhow!("no video with this name; add it from the video's CC menu"))?;
+        let mut best = found.into_iter().filter(|i| stem(i) == best);
+        match (best.next(), best.next()) {
+            (Some(i), None) => i.id.clone(),
+            _ => bail!("several videos have this name; add it from the video's CC menu"),
+        }
+    };
+    Ok(sess.add_sub(&id, name, data)?.is_none())
 }
 
 /// Import into `sess`. `out` receives progress updates (at most ~10×/s per file).
@@ -194,6 +224,7 @@ pub(crate) fn import_all(
     out: &dyn Fn(&Progress),
 ) {
     out(p);
+    let sub_target = target.clone();
     let mut units: Vec<Unit> =
         plan(paths, target).into_iter().map(|(f, d)| { let s = fs::metadata(&f).map(|m| m.len()).unwrap_or(0); Unit::File(f, d, s) }).collect();
     for a in archive::find(paths) {
@@ -203,9 +234,14 @@ pub(crate) fn import_all(
             Err(e) => p.errors.push(format!("{}: {e:#}", file_name(&a))),
         }
     }
+    // Last, when their videos are in.
+    for (f, d) in plan_files(paths, sub_target, &subs::is_sub) {
+        let size = fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
+        units.push(Unit::Sub(f, d, size));
+    }
     for u in &units {
         match u {
-            Unit::File(_, _, size) => {
+            Unit::File(_, _, size) | Unit::Sub(_, _, size) => {
                 p.total += 1;
                 p.bytes_total += size;
             }
@@ -239,14 +275,39 @@ pub(crate) fn import_all(
                     }
                 }
             }
+            Unit::Sub(path, dest, size) => {
+                let name = file_name(&path);
+                let res = step(st, p, out, &name, size, |_| {
+                    if size > subs::MAX_SIZE {
+                        bail!("too big for a subtitle file");
+                    }
+                    attach_sub(sess, &name, &fs::read(&path)?, &dest)
+                });
+                if res.is_ok() && delete {
+                    if let Err(e) = fs::remove_file(&path) {
+                        p.errors.push(format!("{name}: imported, but original not deleted ({e})"));
+                    }
+                }
+            }
             Unit::Archive(path, entries) => {
                 let arc_name = file_name(&path);
                 let dest = Dest::Named(archive::album_name(&path));
                 let modified = mtime(&path);
                 let mut failed = 0usize;
+                // Subtitles wait until their videos are in.
+                let mut waiting: Vec<(String, Result<Vec<u8>>)> = Vec::new();
                 let res = archive::for_each(&path, &entries, &tmp_dir, |e, reader| {
                     if !st.is_current(sess) {
                         failed += 1;
+                        return;
+                    }
+                    if subs::is_sub(Path::new(&e.name)) {
+                        let read = |r: &mut dyn Read| -> Result<Vec<u8>> {
+                            let mut data = Vec::new();
+                            r.take(subs::MAX_SIZE + 1).read_to_end(&mut data)?;
+                            Ok(data)
+                        };
+                        waiting.push((e.name.clone(), reader.and_then(read)));
                         return;
                     }
                     let label = format!("{arc_name} › {}", e.name);
@@ -263,6 +324,13 @@ pub(crate) fn import_all(
                 if let Err(e) = res {
                     p.errors.push(format!("{arc_name}: {e:#}"));
                     failed += 1;
+                }
+                for (name, data) in waiting {
+                    let label = format!("{arc_name} › {name}");
+                    let size = data.as_ref().map_or(0, |d| d.len() as u64);
+                    if step(st, p, out, &label, size, |_| attach_sub(sess, &name, &data?, &dest)).is_err() {
+                        failed += 1;
+                    }
                 }
                 // Delete the archive only if everything in it made it into the vault.
                 if delete && failed == 0 && !archive::is_multipart(&path) {
@@ -407,6 +475,7 @@ pub(crate) fn import_reader(
         modified,
         sha256: sha,
         thumb: thumb.clone(),
+        subs: Vec::new(),
     });
     drop(idx);
     if let Err(e) = sess.save_index() {

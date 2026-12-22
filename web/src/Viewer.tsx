@@ -4,7 +4,7 @@ import { formatSize } from './filters';
 import { IconBack, IconChevron, IconFullscreen } from './icons';
 import { itemMenu } from './edit';
 import { closeModal } from './modal';
-import { LoadFailed, VideoControls, VideoSlide, seekBy, togglePlay } from './Video';
+import { LoadFailed, VideoControls, VideoSlide, seekBy, togglePlay, useSubs, type SubState } from './Video';
 
 interface Props {
   items: Item[]; start: number; albumId: string; readOnly: boolean; // album id or 'unsorted'
@@ -27,6 +27,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
   const index = Math.min(rawIndex, items.length - 1);
   const item = items[index];
   const isVideo = item.kind === 'video' && item.playable;
+  const subs = useSubs(isVideo ? item : null);
 
   const root = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
@@ -126,6 +127,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
       else if (e.key === 'ArrowLeft' && !inRange) { if (video) skipBy('l'); else go(-1); }
       else if (video && (e.key === 'k' || (e.key === ' ' && t.tagName !== 'BUTTON'))) { e.preventDefault(); togglePlay(video); }
       else if (video && e.key === 'm') video.muted = !video.muted;
+      else if (video && e.key === 'c' && subs.subs.length) subs.pick(subs.sub === null ? subs.subs[0].id : null);
       else if (e.key === 'f') toggleFullscreen();
     };
     window.addEventListener('keydown', k);
@@ -269,13 +271,13 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
   const shown = [index - 1, index, index + 1].filter((i) => items[i]);
 
   return (
-    <div className={'viewer' + (skip ? ' skipping' : '')} ref={root}>
+    <div className={'viewer' + (skip ? ' skipping' : '') + (bar ? ' bar' : '')} ref={root}>
       <div className="stage" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onContextMenu={(e) => e.preventDefault()}>
         <div className="track" ref={track}>
           {shown.map((i) => (
             <div key={items[i].id} className="slide" style={{ transform: `translateX(calc(${i - index} * (100% + ${GAP}px)))` }} aria-hidden={i !== index}>
               <div className="zoom" ref={i === index ? zoomEl : undefined}>
-                <Slide item={items[i]} current={i === index} onVideo={setVideo} onError={onMediaError} />
+                <Slide item={items[i]} current={i === index} subs={subs} onVideo={setVideo} onError={onMediaError} />
               </div>
             </div>
           ))}
@@ -297,15 +299,15 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
 
       {isVideo && video && (
         <div className={'vfoot fade' + (bar ? '' : ' hidden')}>
-          <VideoControls key={item.id} v={video} visible={bar} setVisible={setBar} onFullscreen={toggleFullscreen} />
+          <VideoControls key={item.id} v={video} subs={subs} visible={bar} setVisible={setBar} onFullscreen={toggleFullscreen} />
         </div>
       )}
     </div>
   );
 }
 
-function Slide({ item, current, onVideo, onError }: {
-  item: Item; current: boolean; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
+function Slide({ item, current, subs, onVideo, onError }: {
+  item: Item; current: boolean; subs: SubState; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -319,7 +321,7 @@ function Slide({ item, current, onVideo, onError }: {
           <div>Can't open on phone</div>
         </div>
       ) : item.kind === 'video' ? (
-        current && <VideoSlide item={item} onVideo={onVideo} onError={onError} />
+        current && <VideoSlide item={item} subs={subs.subs} sub={subs.sub} onVideo={onVideo} onError={onError} />
       ) : failed ? <LoadFailed onRetry={() => setFailed(false)} /> : (
         <img className={'media full' + (loaded ? ' in' : '')} src={mediaUrl(item.id)} alt={item.name} draggable={false} decoding="async"
           onLoad={() => setLoaded(true)} onError={() => { setFailed(true); if (current) onError(); }} />
