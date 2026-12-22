@@ -139,6 +139,22 @@ export function coverFlow(albumId: string, itemId: string, onDone: Done) {
   api.patchAlbum(albumId, { cover: itemId }).then(() => { toast('Cover updated'); onDone(); }).catch(fail);
 }
 
+/** Long press on a photo or video: Move, Set cover (or Tags), Delete, Select. */
+export function itemMenu(item: Item, albumId: string, o: { done: Done; select?: Done }) {
+  openModal((ctl) => (
+    <Sheet title={item.name} onClose={ctl.close}>
+      <div className="sheet-scroll">
+        <button className="row" onClick={() => moveFlow([item.id], albumId, o.done)}>Move</button>
+        {albumId === 'unsorted'
+          ? <button className="row" onClick={() => itemTagsFlow([item], o.done)}>Tags</button>
+          : <button className="row" onClick={() => coverFlow(albumId, item.id, o.done)}>Set cover</button>}
+        {o.select && <button className="row" onClick={o.select}>Select</button>}
+        <button className="row danger-text" onClick={() => deleteItemsFlow([item.id], o.done)}>Delete</button>
+      </div>
+    </Sheet>
+  ));
+}
+
 export function albumTagsFlow(album: { id: string; tags: string[] }, allTags: string[], onChanged: Done) {
   editTags('Album tags', album.tags, allTags, async (tags) => {
     try { await api.patchAlbum(album.id, { tags }); closeModal(); onChanged(); } catch (e) { fail(e); }

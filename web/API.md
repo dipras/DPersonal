@@ -30,6 +30,9 @@ Always allowed.
 - `private`: private is unlocked on this device (owner mode).
 - `library`: a library exists on the laptop (false = set it up on the laptop first).
 
+`?active=1` (sent every minute while a video plays) also counts as activity when private is unlocked on this device,
+so auto-lock doesn't interrupt a film.
+
 ## POST /api/login
 Body `{ "password": "..." }` (network password). Takes ~1 s (Argon2), show a spinner.
 - 200 `{ "ok": true }` (sets `dp_session`)

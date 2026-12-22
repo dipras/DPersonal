@@ -78,6 +78,8 @@ export interface UploadStatus {
 
 export const api = {
   status: () => request<Status>('/api/status'),
+  /** Someone is watching: hold off the laptop's auto-lock. */
+  keepAlive: () => request<Status>('/api/status?active=1'),
   login: (password: string) => post<{ ok: true }>('/api/login', { password }),
   logout: () => post<{ ok: true }>('/api/logout'),
   unlock: (password: string) => post<{ ok: true }>('/api/unlock', { password }),

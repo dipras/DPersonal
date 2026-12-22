@@ -64,7 +64,7 @@ Needs [VeraCrypt](https://veracrypt.io). **Games → Add game ▾** → from a f
 | Browse, stream | network password | master password on that device |
 | Upload, edit, tag, delete | master password on that device | master password on that device |
 
-On the phone the same 5-tap trigger on the title asks for the master password and opens uploads, editing and private for that device only. Changing the network password logs every phone out. Web app source: `web/` (React). Rebuild it with `npm run build` in `web/` before `cargo build`; `web/dist` is embedded in the exe.
+On the phone the same 5-tap trigger on the title asks for the master password and opens uploads, editing and private for that device only. Then hold a photo or video for Move, Set cover, Select and Delete. Changing the network password logs every phone out. Web app source: `web/` (React). Rebuild it with `npm run build` in `web/` before `cargo build`; `web/dist` is embedded in the exe.
 
 ## Security
 

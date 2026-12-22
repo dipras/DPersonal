@@ -1,151 +1,171 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { mediaUrl, type Item } from './api';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { mediaUrl, thumbUrl, type Item } from './api';
 import { formatSize } from './filters';
-import { IconBack, IconChevron, IconMore } from './icons';
-import { coverFlow, deleteItemsFlow, itemTagsFlow, moveFlow } from './edit';
-import { Sheet, closeModal, openModal } from './modal';
+import { IconBack, IconChevron, IconFullscreen } from './icons';
+import { itemMenu } from './edit';
+import { closeModal } from './modal';
+import { LoadFailed, VideoControls, VideoSlide, seekBy, togglePlay } from './Video';
 
 interface Props {
   items: Item[]; start: number; albumId: string; readOnly: boolean; // album id or 'unsorted'
-  onClose: () => void; onMediaError: () => void; onChanged: () => void;
+  onClose: () => void; onMediaError: () => void; onChanged: () => void; onSelect?: (id: string) => void;
 }
+interface Pt { x: number; y: number }
+type Mode = 'none' | 'swipe' | 'dismiss' | 'pan' | 'pinch';
 
-export default function Viewer({ items, start, albumId, readOnly, onClose, onMediaError, onChanged }: Props) {
-  const [index, setIndex] = useState(start);
+const GAP = 16, SLIDE_MS = 240, DOUBLE_MS = 280, LONG_MS = 450;
+const doc = document as Document & { webkitFullscreenElement?: Element };
+const orientation = () => screen.orientation as (ScreenOrientation & { lock?: (o: string) => Promise<void> }) | undefined;
+const exitFullscreen = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
+
+/** Full-screen photos and videos: swipe between them, pull down to close, tap for the controls. */
+export default function Viewer({ items, start, albumId, readOnly, onClose, onMediaError, onChanged, onSelect }: Props) {
+  const [rawIndex, setIndex] = useState(start);
   const [bar, setBar] = useState(true);
-  const item = items[Math.min(index, items.length - 1)];
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null);
+  const [skip, setSkip] = useState<{ side: 'l' | 'r'; secs: number; n: number } | null>(null);
+  const index = Math.min(rawIndex, items.length - 1);
+  const item = items[index];
+  const isVideo = item.kind === 'video' && item.playable;
+
+  const root = useRef<HTMLDivElement>(null);
+  const track = useRef<HTMLDivElement>(null);
+  const zoomEl = useRef<HTMLDivElement>(null);
+  const z = useRef({ s: 1, x: 0, y: 0 });
+  const ptrs = useRef(new Map<number, Pt>());
+  const g = useRef({
+    mode: 'none' as Mode, from: { x: 0, y: 0, t: 0, zx: 0, zy: 0 }, moved: false, multi: false,
+    pinch: { d: 1, s: 1, cx: 0, cy: 0 }, lastTap: 0, lastSide: '' as string, chain: 0, busy: false,
+  });
+  const timers = useRef<{ tap?: number; long?: number; slide?: number; skip?: number }>({});
+  useEffect(() => () => Object.values(timers.current).forEach((t) => window.clearTimeout(t)), []);
+
+  const setTrack = (x: number, y: number, anim: boolean) => {
+    const t = track.current, r = root.current;
+    if (!t || !r) return;
+    t.style.transition = anim ? `transform ${SLIDE_MS}ms cubic-bezier(.2,.7,.3,1)` : 'none';
+    t.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    r.style.setProperty('--dim', String(1 - Math.min(0.7, Math.abs(y) / 500)));
+  };
+  const applyZoom = (anim = false) => {
+    const el = zoomEl.current;
+    if (!el) return;
+    el.style.transition = anim ? 'transform .2s ease-out' : 'none';
+    el.style.transform = `translate(${z.current.x}px, ${z.current.y}px) scale(${z.current.s})`;
+  };
+
+  // A new item is in the middle: the strip starts from zero again, before anything is painted.
+  useLayoutEffect(() => {
+    z.current = { s: 1, x: 0, y: 0 };
+    g.current.busy = false; g.current.mode = 'none';
+    setTrack(0, 0, false); applyZoom();
+    if (item.kind === 'video' || !item.playable) setBar(true);
+    // Keep the grid behind at this item, for when the viewer closes.
+    document.querySelectorAll<HTMLElement>(`[data-id="${item.id}"]`).forEach((e) => { if (e.offsetParent) e.scrollIntoView({ block: 'nearest' }); });
+  }, [item.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const go = useCallback((d: number) => {
-    setIndex((i) => Math.min(items.length - 1, Math.max(0, Math.min(i, items.length - 1) + d)));
-  }, [items.length]);
+    const gg = g.current;
+    if (gg.busy) return;
+    if (!items[index + d]) { setTrack(0, 0, true); return; }
+    gg.busy = true;
+    setTrack(-d * (window.innerWidth + GAP), 0, true);
+    timers.current.slide = window.setTimeout(() => setIndex(index + d), SLIDE_MS);
+  }, [items, index]);
 
   useEffect(() => {
     document.body.classList.add('no-scroll');
-    return () => document.body.classList.remove('no-scroll');
+    return () => { document.body.classList.remove('no-scroll'); exitFullscreen(); };
   }, []);
+
+  // ---- fullscreen: button, or by turning the phone while a video is open
+  const enterFullscreen = async (lock: boolean) => {
+    // The whole page, so sheets and messages stay visible on top.
+    if (document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen();
+      if (lock && video && video.videoWidth > video.videoHeight && matchMedia('(pointer: coarse)').matches) await orientation()?.lock?.('landscape');
+    } else (video as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null)?.webkitEnterFullscreen?.(); // iPhone
+  };
+  const toggleFullscreen = () => {
+    if (doc.fullscreenElement) exitFullscreen(); else enterFullscreen(true).catch(() => {});
+  };
+  /** Only the photo on the screen. The phone's own back leaves fullscreen; then the bar returns. */
+  const fullPhoto = () => { setBar(false); if (!doc.fullscreenElement) enterFullscreen(false).catch(() => {}); };
+  useEffect(() => {
+    const f = () => { if (!document.fullscreenElement) setBar(true); };
+    document.addEventListener('fullscreenchange', f);
+    return () => document.removeEventListener('fullscreenchange', f);
+  }, []);
+  useEffect(() => {
+    const o = orientation();
+    if (!video || !o?.addEventListener || !matchMedia('(pointer: coarse)').matches) return;
+    const turned = () => {
+      if (o.type.startsWith('landscape')) { if (!doc.fullscreenElement) enterFullscreen(false).catch(() => {}); } else exitFullscreen();
+    };
+    o.addEventListener('change', turned);
+    return () => o.removeEventListener('change', turned);
+  }, [video]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const skipBy = (side: 'l' | 'r') => {
+    if (!video) return;
+    seekBy(video, side === 'l' ? -10 : 10);
+    setSkip((s) => ({ side, secs: s?.side === side ? s.secs + 10 : 10, n: (s?.n ?? 0) + 1 }));
+    window.clearTimeout(timers.current.skip);
+    timers.current.skip = window.setTimeout(() => setSkip(null), 700);
+  };
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight') go(1);
-      else if (e.key === 'ArrowLeft') go(-1);
-      else if (e.key === 'Escape') onClose();
+      const t = e.target as HTMLElement;
+      if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.backdrop')) return;
+      const inRange = t instanceof HTMLInputElement;
+      if (e.key === 'Escape') onClose();
+      else if (e.key === 'PageDown') go(1);
+      else if (e.key === 'PageUp') go(-1);
+      else if (e.key === 'ArrowRight' && !inRange) { if (video) skipBy('r'); else go(1); }
+      else if (e.key === 'ArrowLeft' && !inRange) { if (video) skipBy('l'); else go(-1); }
+      else if (video && (e.key === 'k' || (e.key === ' ' && t.tagName !== 'BUTTON'))) { e.preventDefault(); togglePlay(video); }
+      else if (video && e.key === 'm') video.muted = !video.muted;
+      else if (e.key === 'f') toggleFullscreen();
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  }, [go, onClose]);
+  });
 
-  const done = () => { closeModal(); onChanged(); };
-  const menu = () => openModal((ctl) => (
-    <Sheet title={item.name} onClose={ctl.close}>
-      <div className="sheet-scroll">
-        <button className="row" onClick={() => moveFlow([item.id], albumId, done)}>Move to…</button>
-        {albumId === 'unsorted' && <button className="row" onClick={() => itemTagsFlow([item], done)}>Tags</button>}
-        {albumId !== 'unsorted' && <button className="row" onClick={() => coverFlow(albumId, item.id, done)}>Set as album cover</button>}
-        <button className="row danger-text" onClick={() => deleteItemsFlow([item.id], done)}>Delete</button>
-      </div>
-    </Sheet>
-  ));
-
-  // preload neighbours (images only)
-  useEffect(() => {
-    for (const d of [1, -1]) {
-      const n = items[index + d];
-      if (n && n.kind === 'image' && n.playable) new Image().src = mediaUrl(n.id);
-    }
-  }, [index, items]);
-
-  return (
-    <div className="viewer">
-      <div className="stage-wrap" key={item.id}>
-        {!item.playable ? (
-          <div className="np-box" onClick={() => setBar((b) => !b)}>
-            <div className="np-name">{item.name}</div>
-            <div className="muted">{formatSize(item.size)}</div>
-            <div className="error">Can't open on phone</div>
-          </div>
-        ) : item.kind === 'video' ? (
-          <VideoStage item={item} onError={onMediaError} />
-        ) : (
-          <ImageStage item={item} onTap={() => setBar((b) => !b)} onSwipe={go} onError={onMediaError} />
-        )}
-      </div>
-
-      <div className={'vbar' + (bar ? '' : ' hidden')}>
-        <button className="icon-btn" onClick={onClose} aria-label="Back"><IconBack /></button>
-        <div className="title">
-          <div className="title-name">{item.name}</div>
-          <div className="title-sub">{Math.min(index, items.length - 1) + 1} / {items.length}</div>
-        </div>
-        {!readOnly && <button className="icon-btn" onClick={() => menu()} aria-label="More"><IconMore /></button>}
-      </div>
-      {bar && index > 0 && <button className="navbtn l" onClick={() => go(-1)} aria-label="Previous"><IconChevron dir="l" /></button>}
-      {bar && index < items.length - 1 && <button className="navbtn r" onClick={() => go(1)} aria-label="Next"><IconChevron dir="r" /></button>}
-    </div>
-  );
-}
-
-function VideoStage({ item, onError }: { item: Item; onError: () => void }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) return <div className="np-box"><div className="np-name">{item.name}</div><div className="error">Failed to load.</div></div>;
-  return (
-    <video className="video" controls playsInline autoPlay src={mediaUrl(item.id)}
-      onError={() => { setFailed(true); onError(); }} />
-  );
-}
-
-interface G {
-  start: { x: number; y: number; t: number; sx: number; sy: number } | null;
-  moved: boolean;
-  multi: boolean;
-  pinch: { d: number; s: number; cx: number; cy: number } | null; // cx,cy: content point under midpoint
-  lastTap: number;
-  timer: number | undefined;
-}
-
-function ImageStage({ item, onTap, onSwipe, onError }: { item: Item; onTap: () => void; onSwipe: (d: number) => void; onError: () => void }) {
-  const stage = useRef<HTMLDivElement>(null);
-  const img = useRef<HTMLImageElement>(null);
-  const st = useRef({ s: 1, x: 0, y: 0 });
-  const ptrs = useRef(new Map<number, { x: number; y: number }>());
-  const g = useRef<G>({ start: null, moved: false, multi: false, pinch: null, lastTap: 0, timer: undefined });
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => () => window.clearTimeout(g.current.timer), []);
-
-  const apply = (anim = false) => {
-    const el = img.current;
-    if (!el) return;
-    el.style.transition = anim ? 'transform .2s ease-out' : 'none';
-    el.style.transform = `translate(${st.current.x}px, ${st.current.y}px) scale(${st.current.s})`;
-  };
+  // ---- gestures
+  const rel = (p: Pt) => ({ x: p.x - window.innerWidth / 2, y: p.y - window.innerHeight / 2 });
   const clamp = () => {
-    const el = img.current, sg = stage.current;
-    if (!el || !sg) return;
-    const s = st.current.s;
-    const mx = Math.max(0, (el.offsetWidth * s - sg.clientWidth) / 2);
-    const my = Math.max(0, (el.offsetHeight * s - sg.clientHeight) / 2);
-    st.current.x = Math.min(mx, Math.max(-mx, st.current.x));
-    st.current.y = Math.min(my, Math.max(-my, st.current.y));
+    const el = zoomEl.current?.querySelector('img:last-of-type') as HTMLImageElement | null;
+    const W = window.innerWidth, H = window.innerHeight;
+    let w = W, h = H;
+    if (el?.naturalWidth) { const f = Math.min(W / el.naturalWidth, H / el.naturalHeight); w = el.naturalWidth * f; h = el.naturalHeight * f; }
+    const { s } = z.current, mx = Math.max(0, (w * s - W) / 2), my = Math.max(0, (h * s - H) / 2);
+    z.current.x = Math.min(mx, Math.max(-mx, z.current.x));
+    z.current.y = Math.min(my, Math.max(-my, z.current.y));
   };
-  // coordinates relative to stage centre
-  const rel = (px: number, py: number) => {
-    const r = stage.current!.getBoundingClientRect();
-    return { x: px - r.left - r.width / 2, y: py - r.top - r.height / 2 };
+  const begin = (p: Pt) => {
+    g.current.from = { x: p.x, y: p.y, t: Date.now(), zx: z.current.x, zy: z.current.y };
   };
-  const pts = () => [...ptrs.current.values()];
 
   const down = (e: React.PointerEvent) => {
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    if (e.button !== 0 || g.current.busy) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
     ptrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const gg = g.current;
+    window.clearTimeout(timers.current.long);
     if (ptrs.current.size === 1) {
-      gg.start = { x: e.clientX, y: e.clientY, t: Date.now(), sx: st.current.x, sy: st.current.y };
-      gg.moved = false; gg.multi = false;
+      if (!readOnly) timers.current.long = window.setTimeout(longPress, LONG_MS);
+      begin({ x: e.clientX, y: e.clientY });
+      gg.mode = 'none'; gg.moved = false; gg.multi = false;
     } else if (ptrs.current.size === 2) {
-      const [a, b] = pts();
-      const m = rel((a.x + b.x) / 2, (a.y + b.y) / 2);
       gg.multi = true; gg.moved = true;
-      gg.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: st.current.s, cx: (m.x - st.current.x) / st.current.s, cy: (m.y - st.current.y) / st.current.s };
+      setTrack(0, 0, gg.mode === 'swipe' || gg.mode === 'dismiss');
+      gg.mode = 'none';
+      if (item.kind !== 'image' || !item.playable) return;
+      const [a, b] = [...ptrs.current.values()];
+      const m = rel({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+      gg.mode = 'pinch';
+      gg.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: z.current.s, cx: (m.x - z.current.x) / z.current.s, cy: (m.y - z.current.y) / z.current.s };
     }
   };
 
@@ -153,83 +173,157 @@ function ImageStage({ item, onTap, onSwipe, onError }: { item: Item; onTap: () =
     if (!ptrs.current.has(e.pointerId)) return;
     ptrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const gg = g.current;
-    if (ptrs.current.size >= 2 && gg.pinch) {
-      const [a, b] = pts();
-      const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
-      const s = Math.min(6, Math.max(0.8, gg.pinch.s * d / gg.pinch.d));
-      const m = rel((a.x + b.x) / 2, (a.y + b.y) / 2);
-      st.current = { s, x: m.x - gg.pinch.cx * s, y: m.y - gg.pinch.cy * s };
-      clamp(); apply();
+    if (gg.mode === 'pinch') {
+      if (ptrs.current.size < 2) return;
+      const [a, b] = [...ptrs.current.values()];
+      const s = Math.min(6, Math.max(0.8, (gg.pinch.s * (Math.hypot(a.x - b.x, a.y - b.y) || 1)) / gg.pinch.d));
+      const m = rel({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+      z.current = { s, x: m.x - gg.pinch.cx * s, y: m.y - gg.pinch.cy * s };
+      clamp(); applyZoom();
       return;
     }
-    if (!gg.start || gg.multi) return;
-    const dx = e.clientX - gg.start.x, dy = e.clientY - gg.start.y;
-    if (Math.abs(dx) + Math.abs(dy) > 10) gg.moved = true;
-    if (!gg.moved) return;
-    if (st.current.s > 1.02) {
-      st.current.x = gg.start.sx + dx; st.current.y = gg.start.sy + dy;
-      clamp(); apply();
-    } else {
-      st.current.x = dx; st.current.y = 0;
-      apply();
+    const dx = e.clientX - gg.from.x, dy = e.clientY - gg.from.y;
+    if (gg.mode === 'none') {
+      if (gg.multi || Math.hypot(dx, dy) < 10) return;
+      gg.moved = true;
+      window.clearTimeout(timers.current.long);
+      gg.mode = z.current.s > 1.02 ? 'pan' : Math.abs(dx) > Math.abs(dy) ? 'swipe' : 'dismiss';
     }
+    if (gg.mode === 'pan') {
+      z.current.x = gg.from.zx + dx; z.current.y = gg.from.zy + dy;
+      clamp(); applyZoom();
+    } else if (gg.mode === 'swipe') {
+      setTrack(items[index + (dx < 0 ? 1 : -1)] ? dx : dx / 3, 0, false); // resists at the ends
+    } else setTrack(0, Math.max(0, dy), false);
   };
 
   const up = (e: React.PointerEvent) => {
     if (!ptrs.current.delete(e.pointerId)) return;
+    window.clearTimeout(timers.current.long);
     const gg = g.current;
     if (ptrs.current.size === 1) {
-      // pinch ended, continue panning with the remaining finger
-      const [r] = pts();
-      gg.pinch = null;
-      gg.start = { x: r.x, y: r.y, t: Date.now(), sx: st.current.x, sy: st.current.y };
+      // One finger left after a pinch: keep panning with it.
+      begin([...ptrs.current.values()][0]);
+      gg.mode = z.current.s > 1.02 ? 'pan' : 'none';
       return;
     }
     if (ptrs.current.size > 0) return;
-    const start = gg.start;
-    gg.start = null; gg.pinch = null;
+    const mode = gg.mode, dt = Math.max(1, Date.now() - gg.from.t);
+    const dx = e.clientX - gg.from.x, dy = e.clientY - gg.from.y;
+    gg.mode = 'none';
     if (gg.multi) {
-      gg.multi = false;
-      if (st.current.s < 1.05) { st.current = { s: 1, x: 0, y: 0 }; apply(true); }
+      if (z.current.s < 1.05) { z.current = { s: 1, x: 0, y: 0 }; applyZoom(true); }
       return;
     }
-    if (!start) return;
-    const dx = e.clientX - start.x, dy = e.clientY - start.y;
-    const zoomed = st.current.s > 1.02;
-    if (!gg.moved) {
-      if (Date.now() - start.t > 400) return;
-      const now = Date.now();
-      if (now - gg.lastTap < 300) {
-        window.clearTimeout(gg.timer); gg.lastTap = 0;
-        if (zoomed) st.current = { s: 1, x: 0, y: 0 };
-        else {
-          const m = rel(e.clientX, e.clientY), s = 2.5;
-          st.current = { s, x: m.x * (1 - s), y: m.y * (1 - s) };
-          clamp();
-        }
-        apply(true);
-      } else {
-        gg.lastTap = now;
-        gg.timer = window.setTimeout(onTap, 260);
-      }
-      return;
-    }
-    if (!zoomed) {
-      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) onSwipe(dx < 0 ? 1 : -1);
-      st.current = { s: 1, x: 0, y: 0 };
-      apply(true);
-    }
+    if (mode === 'swipe') {
+      const far = Math.abs(dx) > window.innerWidth * 0.3 || (Math.abs(dx) > 30 && Math.abs(dx) / dt > 0.4);
+      if (far) go(dx < 0 ? 1 : -1); else setTrack(0, 0, true);
+    } else if (mode === 'dismiss') {
+      if (dy > 120 || (dy > 40 && dy / dt > 0.6)) onClose(); else setTrack(0, 0, true);
+    } else if (!gg.moved && dt < 400) tap({ x: e.clientX, y: e.clientY });
   };
 
   const cancel = (e: React.PointerEvent) => {
+    window.clearTimeout(timers.current.long);
     ptrs.current.delete(e.pointerId);
-    if (ptrs.current.size === 0) { g.current.start = null; g.current.multi = false; g.current.pinch = null; st.current = { s: 1, x: 0, y: 0 }; apply(true); }
+    if (ptrs.current.size) return;
+    g.current.mode = 'none';
+    if (!g.current.busy) setTrack(0, 0, true);
+    if (z.current.s < 1.05) { z.current = { s: 1, x: 0, y: 0 }; applyZoom(true); }
   };
 
-  if (failed) return <div className="np-box"><div className="np-name">{item.name}</div><div className="error">Failed to load.</div></div>;
+  const tap = (p: Pt) => {
+    const gg = g.current, now = Date.now(), share = p.x / window.innerWidth;
+    const side = share < 0.38 ? 'l' : share > 0.62 ? 'r' : 'c';
+    // Photo: right side = next, left side = previous. The middle shows the bar, or zooms on a double tap.
+    if (item.kind === 'image' && side !== 'c' && z.current.s <= 1.02) {
+      window.clearTimeout(timers.current.tap);
+      gg.lastTap = 0; gg.chain = 0;
+      go(side === 'r' ? 1 : -1);
+      return;
+    }
+    // Double tap; on a video every further tap skips another 10 s.
+    const again = now - gg.lastTap < DOUBLE_MS || now < gg.chain;
+    if (again && (!video || (side !== 'c' && side === gg.lastSide))) {
+      window.clearTimeout(timers.current.tap);
+      if (video) { gg.lastTap = now; gg.chain = now + 600; skipBy(side as 'l' | 'r'); return; }
+      gg.lastTap = 0;
+      if (item.kind !== 'image' || !item.playable) return;
+      if (z.current.s > 1.02) z.current = { s: 1, x: 0, y: 0 };
+      else { const m = rel(p), s = 2.5; z.current = { s, x: m.x * (1 - s), y: m.y * (1 - s) }; clamp(); }
+      applyZoom(true);
+      return;
+    }
+    gg.lastTap = now; gg.lastSide = side; gg.chain = 0;
+    window.clearTimeout(timers.current.tap);
+    timers.current.tap = window.setTimeout(() => setBar((b) => !b), DOUBLE_MS);
+  };
+
+  const done = () => { closeModal(); onChanged(); };
+  const longPress = () => {
+    ptrs.current.clear(); // the finger lifting is not a tap
+    g.current.lastTap = 0; g.current.chain = 0;
+    navigator.vibrate?.(15);
+    itemMenu(item, albumId, { done, select: onSelect && (() => onSelect(item.id)) });
+  };
+  const shown = [index - 1, index, index + 1].filter((i) => items[i]);
+
   return (
-    <div ref={stage} className="stage" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel}>
-      <img ref={img} src={mediaUrl(item.id)} alt={item.name} draggable={false} onError={() => { setFailed(true); onError(); }} />
+    <div className={'viewer' + (skip ? ' skipping' : '')} ref={root}>
+      <div className="stage" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onContextMenu={(e) => e.preventDefault()}>
+        <div className="track" ref={track}>
+          {shown.map((i) => (
+            <div key={items[i].id} className="slide" style={{ transform: `translateX(calc(${i - index} * (100% + ${GAP}px)))` }} aria-hidden={i !== index}>
+              <div className="zoom" ref={i === index ? zoomEl : undefined}>
+                <Slide item={items[i]} current={i === index} onVideo={setVideo} onError={onMediaError} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {skip && <div key={skip.n} className={'skip ' + skip.side}>{skip.side === 'l' ? '−' : '+'}{skip.secs} s</div>}
+
+      <div className={'vbar fade' + (bar ? '' : ' hidden')}>
+        <button className="icon-btn" onClick={onClose} aria-label="Back"><IconBack /></button>
+        <div className="title">
+          <div className="title-name">{item.name}</div>
+          <div className="title-sub">{index + 1} / {items.length}</div>
+        </div>
+        {item.kind === 'image' && <button className="icon-btn" onClick={fullPhoto} aria-label="Fullscreen"><IconFullscreen /></button>}
+      </div>
+      {index > 0 && <button className={'navbtn l fade' + (bar ? '' : ' hidden')} onClick={() => go(-1)} aria-label="Previous"><IconChevron dir="l" /></button>}
+      {index < items.length - 1 && <button className={'navbtn r fade' + (bar ? '' : ' hidden')} onClick={() => go(1)} aria-label="Next"><IconChevron dir="r" /></button>}
+
+      {isVideo && video && (
+        <div className={'vfoot fade' + (bar ? '' : ' hidden')}>
+          <VideoControls key={item.id} v={video} visible={bar} setVisible={setBar} onFullscreen={toggleFullscreen} />
+        </div>
+      )}
     </div>
+  );
+}
+
+function Slide({ item, current, onVideo, onError }: {
+  item: Item; current: boolean; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return (
+    <>
+      {item.thumb && !loaded && <img className="media" src={thumbUrl(item.thumb)} alt="" draggable={false} />}
+      {!item.playable ? (
+        <div className="np-box dim">
+          <div className="np-name">{item.name}</div>
+          <div className="muted">{formatSize(item.size)}</div>
+          <div>Can't open on phone</div>
+        </div>
+      ) : item.kind === 'video' ? (
+        current && <VideoSlide item={item} onVideo={onVideo} onError={onError} />
+      ) : failed ? <LoadFailed onRetry={() => setFailed(false)} /> : (
+        <img className={'media full' + (loaded ? ' in' : '')} src={mediaUrl(item.id)} alt={item.name} draggable={false} decoding="async"
+          onLoad={() => setLoaded(true)} onError={() => { setFailed(true); if (current) onError(); }} />
+      )}
+    </>
   );
 }

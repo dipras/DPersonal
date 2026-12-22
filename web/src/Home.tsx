@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, isAuthError, type Item, type Library, type Space } from './api';
 import { emptyFilter, matchesAlbum, matchesItem, tagFilterActive, albumMeta, type Filter } from './filters';
-import { albumMenu } from './edit';
-import { IconLock, IconMore, IconSearch, Spinner } from './icons';
+import { albumMenu, itemMenu } from './edit';
+import { IconMore, IconSearch, Spinner } from './icons';
 import { closeModal, useLongPress } from './modal';
 import Tile from './Tile';
 import Thumb from './Thumb';
@@ -17,12 +17,10 @@ interface Props {
   openAlbum: (id: string) => void;
   openViewer: (i: number) => void;
   closeViewer: () => void;
-  onLogout: () => void;
+  searching: boolean;
   readOnly: boolean;
   space: Space;
   onTitleTap: () => void;
-  onSpace: (s: Space) => void;
-  onLockPrivate: () => void;
   registerNames: (l: Library) => void;
   onMediaError: () => void;
 }
@@ -44,6 +42,9 @@ export default function Home(p: Props) {
       .catch((e) => { if (!dead && !isAuthError(e)) setErr(e.message); });
     return () => { dead = true; };
   }, [p.active, rev]);
+
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (p.active && p.searching) input.current?.focus(); }, [p.active, p.searching]);
 
   const filtering = tagFilterActive(filter);
   const hasUnsorted = !!lib && lib.unsorted.count > 0;
@@ -84,22 +85,12 @@ export default function Home(p: Props) {
     <div className="screen">
       <header className="topbar">
         <h1 className="brand" onClick={p.onTitleTap}>DPersonal</h1>
-        <label className="search">
+        {p.space === 'private' && !p.searching && <span className="space-name">Private</span>}
+        {p.searching && <label className="search">
           <IconSearch />
-          <input type="search" placeholder="Search albums" value={filter.q} onChange={(e) => setFilter({ ...filter, q: e.target.value })} />
-        </label>
-        <button className="icon-btn" onClick={p.onLogout} aria-label="Lock"><IconLock /></button>
+          <input ref={input} type="search" placeholder="Search albums" value={filter.q} onChange={(e) => setFilter({ ...filter, q: e.target.value })} />
+        </label>}
       </header>
-      {!p.readOnly && (
-        <div className="spacebar">
-          <span className="seg small">
-            <button className={p.space === 'library' ? 'on' : ''} onClick={() => p.onSpace('library')}>Library</button>
-            <button className={p.space === 'private' ? 'on' : ''} onClick={() => p.onSpace('private')}>Private</button>
-          </span>
-          <button className="link" onClick={p.onLockPrivate}>Lock</button>
-        </div>
-      )}
-
       {lib && lib.tags.length > 0 && (
         <div className="tagbar">
           <div className="tagrow">
@@ -139,7 +130,8 @@ export default function Home(p: Props) {
               <h2 className="section">Media</h2>
               <div className="grid tiles">
                 {media.map((it, i) => (
-                  <Tile key={it.id} item={it} selecting={false} selected={false} onTap={() => p.openViewer(i)} onLong={() => {}} />
+                  <Tile key={it.id} item={it} selecting={false} selected={false} onTap={() => p.openViewer(i)}
+                    onLong={() => { if (!p.readOnly) itemMenu(it, 'unsorted', { done: () => { closeModal(); reload(); } }); }} />
                 ))}
               </div>
             </>

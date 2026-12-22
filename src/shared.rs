@@ -299,7 +299,7 @@ pub struct Shared {
     pub mounts: Mutex<HashMap<String, Mount>>,
     /// Messages from game threads, shown as toasts.
     pub game_msgs: Mutex<Vec<String>>,
-    last_activity: AtomicU64,
+    pub last_activity: AtomicU64,
     /// Context of the open window (a new one each time the window is reopened).
     ctx: Mutex<Option<eframe::egui::Context>>,
     /// The window is open (false while running in the background).
@@ -450,7 +450,7 @@ impl Shared {
         self.last_activity.store(now(), Ordering::Relaxed);
     }
 
-    fn idle_secs(&self) -> u64 {
+    pub fn idle_secs(&self) -> u64 {
         now().saturating_sub(self.last_activity.load(Ordering::Relaxed))
     }
 

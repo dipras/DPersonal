@@ -379,8 +379,17 @@ impl Web {
 
 // ------------------------------------------------------------------ auth endpoints
 
-async fn status(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+struct StatusQuery {
+    /// "1": a video is playing there, so hold off auto-lock.
+    active: Option<String>,
+}
+
+async fn status(State(web): State<Arc<Web>>, headers: HeaderMap, Query(q): Query<StatusQuery>) -> Response {
     let tok = web.tok(&headers).ok();
+    if q.active.is_some() && tok.as_ref().is_some_and(|(_, t)| web.private_of(t).is_some()) {
+        web.st.touch();
+    }
     let body = json!({
         "authed": tok.is_some(),
         "private": tok.as_ref().is_some_and(|(_, t)| web.private_of(t).is_some()),
@@ -1125,6 +1134,15 @@ mod tests {
         assert_eq!(call(&app, "GET", "/api/p/library", &friend, None, None).await.0, StatusCode::UNAUTHORIZED);
         let (_, _, b) = call(&app, "GET", "/api/p/library", &me, None, None).await;
         assert_eq!(serde_json::from_slice::<Value>(&b).unwrap()["unsorted"]["videos"], json!(0), "separate vault");
+        // Watching keeps the vault open, but only from a device that unlocked it.
+        let idle = || st.last_activity.store(1, std::sync::atomic::Ordering::Relaxed);
+        idle();
+        for (who, uri) in [(&me, "/api/status"), (&friend, "/api/status?active=1")] {
+            call(&app, "GET", uri, who, None, None).await;
+            assert!(st.idle_secs() > 60, "{uri}");
+        }
+        call(&app, "GET", "/api/status?active=1", &me, None, None).await;
+        assert!(st.idle_secs() < 60);
         // Owner can upload to and edit the public library; an upload id is no use to others.
         let r = upload(&app, "/api", &me, "pic.jpg", &pic, None).await;
         assert_eq!(r["imported"], json!(1), "{r}");

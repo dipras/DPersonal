@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, isAuthError, type Item, type Library } from './api';
-import { albumMenu, coverFlow, deleteItemsFlow, itemTagsFlow, moveFlow } from './edit';
+import { albumMenu, coverFlow, deleteItemsFlow, itemMenu, itemTagsFlow, moveFlow } from './edit';
 import { IconBack, IconClose, IconMore, Spinner } from './icons';
 import { exitSelection, unwindLayers, useSelectionLayer } from './modal';
 import Tile from './Tile';
@@ -59,6 +59,11 @@ export default function AlbumView(p: Props) {
   const toggle = (id: string) => setSel((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   const afterEdit = () => { unwindLayers(); load(); };
+  /** From the long-press menu: close it (and the viewer), then start selecting with this item. */
+  const startSelecting = (id: string) => {
+    window.addEventListener('popstate', () => setTimeout(() => setSel(new Set([id])), 0), { once: true });
+    unwindLayers(p.viewerIndex !== null ? 1 : 0);
+  };
   const menu = () => {
     if (!album) return;
     albumMenu(album, lib?.tags ?? [], {
@@ -105,7 +110,7 @@ export default function AlbumView(p: Props) {
         {list.map((it, i) => (
           <Tile key={it.id} item={it} selecting={sel !== null} selected={!!sel?.has(it.id)}
             onTap={() => (sel ? toggle(it.id) : p.openViewer(i))}
-            onLong={() => { if (!p.readOnly) { if (sel) toggle(it.id); else setSel(new Set([it.id])); } }} />
+            onLong={() => { if (!p.readOnly) { if (sel) toggle(it.id); else itemMenu(it, p.albumId, { done: afterEdit, select: () => startSelecting(it.id) }); } }} />
         ))}
       </div>
 
@@ -120,7 +125,7 @@ export default function AlbumView(p: Props) {
 
       {p.viewerIndex !== null && list.length > 0 && (
         <Viewer items={list} start={Math.min(p.viewerIndex, list.length - 1)} albumId={p.albumId} readOnly={p.readOnly}
-          onClose={p.closeViewer} onMediaError={p.onMediaError} onChanged={load} />
+          onClose={p.closeViewer} onMediaError={p.onMediaError} onChanged={load} onSelect={startSelecting} />
       )}
     </div>
   );

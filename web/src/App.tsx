@@ -4,8 +4,10 @@ import { emptyFilter, type Filter } from './filters';
 import { ErrorScreen, LoginScreen, NoLibraryScreen } from './Screens';
 import Home from './Home';
 import AlbumView from './AlbumView';
-import { ModalHost, PromptDialog, ToastHost, layerDepth, openModal, toast } from './modal';
-import { UploadFab, UploadPanel } from './UploadUI';
+import { ModalHost, PromptDialog, Sheet, ToastHost, closeModal, layerDepth, openModal, toast } from './modal';
+import { IconLibrary, IconLock, IconMenu, IconSearch } from './icons';
+import { forgetPositions } from './Video';
+import { UploadButton, UploadPanel } from './UploadUI';
 import { resume as resumeUploads } from './uploadQueue';
 
 type Phase = 'loading' | 'error' | 'novault' | 'login' | 'ready';
@@ -21,6 +23,7 @@ export default function App() {
   const scrollY = useRef(0);
   const [priv, setPriv] = useState(false);
   const [space, setSpaceState] = useState<Space>('library');
+  const [searching, setSearching] = useState(false);
   const taps = useRef<number[]>([]);
   const resetOnPop = useRef(false);
   const enterRef = useRef<(s: Space) => void>(() => {});
@@ -36,6 +39,15 @@ export default function App() {
     } catch { setPhase('error'); }
   }, []);
 
+  /** After a media error: maybe we were logged out. If the laptop can't be reached, stay and let the viewer retry. */
+  const recheck = useCallback(async () => {
+    try {
+      const s = await api.status();
+      if (!s.authed || !s.library) void checkStatus();
+      else if (!s.private) { setPriv(false); if (getSpace() === 'private') enterRef.current('library'); }
+    } catch { /* offline */ }
+  }, [checkStatus]);
+
   // boot
   useEffect(() => {
     setAuthErrorHandler(() => setPhase('login'));
@@ -43,6 +55,7 @@ export default function App() {
       setPriv(false);
       if (getSpace() === 'private') enterRef.current('library');
     });
+    history.scrollRestoration = 'manual'; // going back must not undo our own scrolling
     history.replaceState(HOME, '');
     void checkStatus();
     const pop = (e: PopStateEvent) => {
@@ -69,7 +82,7 @@ export default function App() {
   const enterSpace = (sp: Space) => {
     const n = layerDepth();
     setSpace(sp); setSpaceState(sp);
-    setFilter(emptyFilter);
+    setFilter(emptyFilter); setSearching(false);
     names.current.clear();
     scrollY.current = 0; window.scrollTo(0, 0);
     setNav(HOME);
@@ -114,15 +127,30 @@ export default function App() {
 
   const lockPrivate = async () => {
     try { await api.lockPrivate(); } catch { /* ignore */ }
-    setPriv(false);
+    setPriv(false); forgetPositions();
     enterSpace('library');
   };
+
+  const openSpace = (sp: Space) => {
+    if (sp !== space) { enterSpace(sp); return; }
+    if (searching) { setSearching(false); setFilter({ ...filter, q: '' }); }
+    if (nav.album !== null) back(); else window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  const openSearch = () => { if (nav.album !== null) back(); setSearching(true); };
+  const openMore = () => openModal((c) => (
+    <Sheet title="More" onClose={c.close}>
+      <div className="sheet-scroll">
+        {priv && <button className="row" onClick={() => { void lockPrivate(); }}>Lock private</button>}
+        <button className="row danger-text" onClick={() => { closeModal(); void logout(); }}>Log out</button>
+      </div>
+    </Sheet>
+  ));
 
   const logout = async () => {
     try { await api.logout(); } catch { /* ignore */ }
     setSpace('library'); setSpaceState('library'); setPriv(false);
     setNav(HOME); history.replaceState(HOME, '');
-    setFilter(emptyFilter);
+    setFilter(emptyFilter); setSearching(false); forgetPositions();
     setPhase('login');
   };
 
@@ -147,13 +175,11 @@ export default function App() {
           openAlbum={(id) => openAlbum(id)}
           openViewer={openViewer}
           closeViewer={back}
-          onLogout={logout}
+          searching={searching}
           readOnly={!priv}
           space={space}
           onTitleTap={titleTap}
-          onSpace={(sp) => { if (sp !== space) enterSpace(sp); }}
-          onLockPrivate={lockPrivate}
-          onMediaError={checkStatus}
+          onMediaError={recheck}
           registerNames={(lib: Library) => { for (const a of lib.albums) names.current.set(a.id, a.name); }}
         />
       </div>
@@ -166,20 +192,27 @@ export default function App() {
           back={back}
           openViewer={openViewer}
           closeViewer={back}
-          onMediaError={checkStatus}
+          onMediaError={recheck}
           registerNames={(lib: Library) => { for (const a of lib.albums) names.current.set(a.id, a.name); }}
         />
       )}
-      {priv && nav.viewer === null && (
-        <UploadFab
-          album={dest}
-          onAlbumCreated={(id, name) => { names.current.set(id, name); openAlbum(id); }}
-        />
-      )}
       </Fragment>
+      {nav.viewer === null && (
+        <nav className="tabs">
+          <Tab label="Library" on={space === 'library' && !searching} onClick={() => openSpace('library')}><IconLibrary /></Tab>
+          {priv && <Tab label="Private" on={space === 'private' && !searching} onClick={() => openSpace('private')}><IconLock /></Tab>}
+          {priv && <UploadButton album={dest} onAlbumCreated={(id, name) => { names.current.set(id, name); openAlbum(id); }} />}
+          <Tab label="Search" on={searching} onClick={openSearch}><IconSearch /></Tab>
+          <Tab label="More" on={false} onClick={openMore}><IconMenu /></Tab>
+        </nav>
+      )}
       <UploadPanel />
       <ModalHost />
       <ToastHost />
     </>
   );
+}
+
+function Tab({ label, on, onClick, children }: { label: string; on: boolean; onClick: () => void; children: React.ReactNode }) {
+  return <button className={'tab' + (on ? ' on' : '')} aria-current={on ? 'page' : undefined} onClick={onClick}>{children}{label}</button>;
 }

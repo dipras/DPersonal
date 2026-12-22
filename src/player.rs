@@ -821,7 +821,7 @@ pub mod tests {
         let enc = H::new(api, &[
             ("config", "no"),
             ("terminal", "no"),
-            ("idle", "no"),
+            // No idle=no here: libmpv 1.x (Ubuntu 22.04) refuses to start with it.
             ("o", dst.to_str().unwrap()),
             ("of", "mp4"),
             ("ovc", "mpeg4"),
