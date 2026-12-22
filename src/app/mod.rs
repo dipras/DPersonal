@@ -188,10 +188,19 @@ struct SettingsForm {
     task: Option<Task>,
 }
 
+struct Closing {
+    started: Instant,
+    locked: Receiver<()>,
+    lock_done: bool,
+}
+
 pub struct App {
     shared: Arc<Shared>,
     screen: Screen,
     hwnd: Option<isize>,
+    /// Closing: waiting for mpv to shut down and the vault to lock before the window goes.
+    closing: Option<Closing>,
+    close_ready: bool,
 
     // setup / unlock
     path: String,
@@ -292,6 +301,8 @@ impl App {
             shared,
             screen,
             hwnd: None,
+            closing: None,
+            close_ready: false,
             pw1: String::new(),
             pw2: String::new(),
             msg: String::new(),
@@ -411,6 +422,47 @@ impl eframe::App for App {
                     self.hwnd = Some(w.hwnd.get());
                 }
             }
+        }
+
+        // The mpv video window is a child of ours, run by mpv's thread: destroying our window
+        // while mpv is still shutting down hangs the UI thread. Stop mpv and lock the vault
+        // (VeraCrypt unmount can take seconds) first, keep pumping messages, then close.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.close_ready {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.closing.is_none() {
+                if let Some(p) = &self.player {
+                    p.quit();
+                }
+                let (tx, rx) = mpsc::channel();
+                let st = self.shared.clone();
+                std::thread::spawn(move || {
+                    st.lock();
+                    let _ = tx.send(());
+                });
+                self.closing = Some(Closing { started: Instant::now(), locked: rx, lock_done: false });
+            }
+        }
+        if self.closing.is_some() {
+            self.poll_player(ctx); // drops the player on its Shutdown event
+            let c = self.closing.as_mut().unwrap();
+            if !c.lock_done && c.locked.try_recv().is_ok() {
+                c.lock_done = true;
+            }
+            let player_done = self.player.is_none() || c.started.elapsed() > Duration::from_secs(3);
+            if (c.lock_done && player_done) || c.started.elapsed() > Duration::from_secs(20) {
+                self.close_ready = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Closing…");
+                    });
+                });
+            });
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
         }
 
         if ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving()) {

@@ -560,6 +560,11 @@ impl Player {
         let _ = self.inner.command(&["stop"]);
     }
 
+    /// Shut mpv down; `PlayerEvent::Shutdown` follows once it is destroyed.
+    pub fn quit(&self) {
+        let _ = self.inner.command(&["quit"]);
+    }
+
     pub fn state(&self) -> VideoState {
         let s = |n: &str| self.inner.get_string(n);
         let f = |n: &str| s(n).and_then(|v| v.parse::<f64>().ok());
