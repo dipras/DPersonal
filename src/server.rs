@@ -236,6 +236,7 @@ fn space_routes(prefix: &str) -> Router<Arc<Web>> {
         .route(&r("/items/move"), post(items_move))
         .route(&r("/items/tags"), post(items_tags))
         .route(&r("/items/delete"), post(items_delete))
+        .route(&r("/items/position"), post(items_position))
         .route(&r("/uploads"), post(upload_create))
         .route(&r("/uploads/{id}"), get(upload_status).delete(upload_cancel))
         .route(&r("/uploads/{id}/finish"), post(upload_finish))
@@ -561,6 +562,8 @@ struct ItemsQuery {
 
 async fn items(State(web): State<Arc<Web>>, headers: HeaderMap, Query(q): Query<ItemsQuery>) -> ApiResult<Response> {
     let sess = web.session(&headers)?;
+    // What the owner watched is not for friends.
+    let owner = web.owner(&headers).is_ok();
     let idx = sess.index.lock().unwrap();
     let mut list: Vec<_> = idx
         .items
@@ -575,10 +578,14 @@ async fn items(State(web): State<Arc<Web>>, headers: HeaderMap, Query(q): Query<
     let body: Vec<Value> = list
         .iter()
         .map(|i| {
-            json!({
+            let mut v = json!({
                 "id": i.id, "name": i.name, "kind": i.kind, "mime": i.mime, "size": i.size, "added": i.added,
                 "modified": i.modified, "thumb": i.thumb, "album": i.album, "tags": i.tags, "playable": playable(&i.mime),
-            })
+            });
+            if owner {
+                v["resume"] = json!(i.resume.map(|r| r.pos));
+            }
+            v
         })
         .collect();
     Ok(no_store(Json(body).into_response()))
@@ -881,6 +888,20 @@ async fn items_delete(State(web): State<Arc<Web>>, headers: HeaderMap, Json(req)
     Ok(ok_json(&st))
 }
 
+#[derive(Deserialize)]
+struct PositionReq {
+    id: String,
+    pos: f64,
+    dur: f64,
+}
+
+async fn items_position(State(web): State<Arc<Web>>, headers: HeaderMap, Json(req): Json<PositionReq>) -> ApiResult<Response> {
+    web.owner(&headers)?;
+    let sess = web.session(&headers)?;
+    sess.set_position(&req.id, req.pos, req.dur).map_err(bad)?;
+    Ok(ok_json(&web.st))
+}
+
 // ------------------------------------------------------------------ upload
 
 #[derive(Deserialize)]
@@ -1127,6 +1148,20 @@ mod tests {
         assert_eq!(call(&app, "DELETE", &format!("{p}/uploads/{uid}"), &c, None, None).await.0, StatusCode::OK);
         assert_eq!(call(&app, "GET", &format!("{p}/uploads/{uid}"), &c, None, None).await.0, StatusCode::NOT_FOUND);
 
+        // Where the video was left: kept encrypted, only the owner gets it.
+        let resume = |b: Bytes| serde_json::from_slice::<Value>(&b).unwrap()[0].as_object().unwrap().get("resume").cloned();
+        let left = |pos: f64| json!({"id": item.id, "pos": pos, "dur": 3600.0});
+        let list = format!("{p}/items?album={album}");
+        assert_eq!(resume(call(&app, "GET", &list, &c, None, None).await.2), Some(Value::Null));
+        assert_eq!(call(&app, "POST", &format!("{p}/items/position"), &c, Some(left(754.6)), None).await.0, StatusCode::OK);
+        assert_eq!(resume(call(&app, "GET", &list, &c, None, None).await.2), Some(json!(754)));
+        assert_eq!(call(&app, "POST", &format!("{p}/items/position"), &c, Some(left(3590.0)), None).await.0, StatusCode::OK);
+        assert_eq!(resume(call(&app, "GET", &list, &c, None, None).await.2), Some(Value::Null), "watched to the end");
+        upload(&app, "/api", &c, "public.mp4", &video[9..], None).await;
+        let friend = login_cookies(&app).await;
+        assert_eq!(resume(call(&app, "GET", "/api/items?album=all", &friend, None, None).await.2), None);
+        assert_eq!(call(&app, "POST", "/api/items/position", &friend, Some(left(100.0)), None).await.0, StatusCode::FORBIDDEN);
+
         // Cover, move, tags, delete.
         let (s, _, _) = call(&app, "PATCH", &format!("{p}/albums/{album}"), &c, Some(json!({"cover": item.id})), None).await;
         assert_eq!(s, StatusCode::OK);
@@ -1171,7 +1206,7 @@ mod tests {
         assert_eq!(std::fs::read(public.vault.object_path(&id)).unwrap(), data, "public media is stored as-is");
         public.index.lock().unwrap().items.push(Item {
             id: id.clone(), name: "clip.mp4".into(), folder: String::new(), album: None, tags: vec!["beach".into()],
-            kind: Kind::Video, mime: "video/mp4".into(), size: data.len() as u64, added: 5, modified: 5, sha256: "x".into(), thumb: None, subs: Vec::new(),
+            kind: Kind::Video, mime: "video/mp4".into(), size: data.len() as u64, added: 5, modified: 5, sha256: "x".into(), thumb: None, subs: Vec::new(), resume: None,
         });
         let (s, _, b) = call(&app, "GET", "/api/library", &friend, None, None).await;
         assert_eq!(s, StatusCode::OK);

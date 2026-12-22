@@ -54,6 +54,12 @@ impl App {
                 self.shared.touch();
             }
         }
+        if self.position_saved.elapsed() > Duration::from_secs(20) {
+            self.position_saved = Instant::now();
+            if showing_video && !self.video.paused {
+                self.save_position();
+            }
+        }
 
         // Video thumbnail: grab a frame ~2 s into first playback.
         let wants_thumb = self.viewer.as_ref().is_some_and(|v| {
@@ -82,6 +88,25 @@ impl App {
     }
 
     // ------------------------------------------------------------ viewer
+
+    /// Remember where the playing video is.
+    pub(super) fn save_position(&mut self) {
+        let Some(v) = &self.viewer else { return };
+        // Right after loading the player may not be at the start position yet.
+        let settled = v.loaded_at.is_some_and(|t| t.elapsed() > Duration::from_secs(2));
+        if v.item.kind != Kind::Video || !matches!(v.content, Content::Mpv) || !settled || self.video.duration <= 0.0 {
+            return;
+        }
+        let Some(sess) = self.shared.session() else { return };
+        let id = v.item.id.clone();
+        if let Err(e) = sess.set_position(&id, self.video.pos, self.video.duration) {
+            return self.toast(format!("{e:#}"));
+        }
+        let resume = sess.find(&id).and_then(|it| it.resume);
+        if let Some(it) = self.items.iter_mut().find(|it| it.id == id) {
+            it.resume = resume;
+        }
+    }
 
     pub(super) fn open_viewer(&mut self, pos: usize) {
         let Some(&idx) = self.view.get(pos) else { return };
@@ -128,17 +153,25 @@ impl App {
             }
         }
         let Some(v) = &mut self.viewer else { return };
+        let start = v.item.resume.map(|r| r.pos);
         v.content = match (&self.player, &self.player_error) {
-            (Some(p), _) => match p.load(&v.item.id) {
+            (Some(p), _) => match p.load(&v.item.id, start) {
                 Ok(()) => Content::Mpv,
                 Err(e) => Content::Failed(format!("{e:#}")),
             },
             (None, Some(err)) => Content::Failed(format!("Player unavailable: {err}")),
             (None, None) => Content::Failed("Player unavailable.".into()),
         };
+        if let (Some(s), Content::Mpv) = (start, &v.content) {
+            self.toast(format!("Continuing at {}", fmt_time(s as f64)));
+        }
     }
 
     pub(super) fn close_viewer(&mut self, ctx: &egui::Context) {
+        if self.viewer.is_some() {
+            self.save_position();
+            self.shared.bump_index(); // refreshes "Continue watching"
+        }
         if let Some(p) = &mut self.player {
             p.stop();
             p.set_rect(None);
@@ -151,6 +184,7 @@ impl App {
     }
 
     pub(super) fn step(&mut self, d: i32) {
+        self.save_position();
         let n = self.view.len() as i32;
         let Some(v) = &mut self.viewer else { return };
         if n == 0 {

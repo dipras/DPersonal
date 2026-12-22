@@ -289,6 +289,10 @@ pub struct App {
     player: Option<Player>,
     player_error: Option<String>,
     last_play_check: Instant,
+    /// When the position of the playing video was last saved.
+    position_saved: Instant,
+    /// Videos to continue, last watched first (positions in `items`).
+    unfinished: Vec<usize>,
     video: VideoState,
     seek_drag: Option<f64>,
 
@@ -368,6 +372,8 @@ impl App {
             player: None,
             player_error: None,
             last_play_check: Instant::now(),
+            position_saved: Instant::now(),
+            unfinished: Vec::new(),
             video: VideoState::default(),
             seek_drag: None,
             dialog: None,
@@ -461,6 +467,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && !self.close_ready {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if self.closing.is_none() {
+                self.save_position();
                 if let Some(p) = &self.player {
                     p.quit();
                 }

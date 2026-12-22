@@ -476,6 +476,7 @@ pub(crate) fn import_reader(
         sha256: sha,
         thumb: thumb.clone(),
         subs: Vec::new(),
+        resume: None,
     });
     drop(idx);
     if let Err(e) = sess.save_index() {

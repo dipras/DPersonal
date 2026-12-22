@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { api, mediaUrl, subUrl, type Item, type Sub } from './api';
+import { api, getSpace, mediaUrl, subUrl, type Item, type Sub } from './api';
 import { IconBack10, IconCheck, IconFullscreen, IconFwd10, IconMute, IconPause, IconPlay, IconVolume, Spinner } from './icons';
 import { openModal, Sheet, toast } from './modal';
 
-/** Where each video was left, until the page is closed. */
+/** Where each video was left, until the page is closed. The owner's are also kept on the laptop. */
 const positions = new Map<string, number>();
 export const forgetPositions = () => positions.clear();
 const RETRIES = 3;
+const SAVE_EVERY = 15_000;
 /** Subtitles were turned off: keep them off for the next video too. */
 let subsOff = false;
 
@@ -35,6 +36,29 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
   const timer = useRef<number>();
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
+  // Where it is: every few seconds, on pause, and when leaving.
+  const last = useRef({ pos: 0, dur: 0, saved: 0, sent: 0, space: getSpace() });
+  const save = useCallback(() => {
+    const l = last.current;
+    if (item.resume === undefined || !l.dur || l.sent === l.pos) return;
+    l.saved = Date.now(); l.sent = l.pos;
+    api.savePosition(l.space, item.id, l.pos, l.dur);
+  }, [item]);
+  useEffect(() => {
+    const hidden = () => { if (document.visibilityState === 'hidden') save(); };
+    document.addEventListener('visibilitychange', hidden);
+    return () => { document.removeEventListener('visibilitychange', hidden); save(); };
+  }, [save]);
+  const moved = (v: HTMLVideoElement) => {
+    if (!(v.currentTime > 0) || !Number.isFinite(v.duration)) return;
+    positions.set(item.id, v.currentTime);
+    if (item.resume !== undefined) item.resume = v.currentTime;
+    const l = last.current;
+    l.pos = v.currentTime; l.dur = v.duration;
+    if (!l.saved) l.saved = Date.now();
+    else if (Date.now() - l.saved > SAVE_EVERY) save();
+  };
+
   // Only the chosen track is in the page: browsers turn on others by themselves.
   const chosen = subs.find((s) => s.id === sub);
   useEffect(() => {
@@ -58,13 +82,15 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
     <>
       <video key={attempt} ref={attach} className="media" playsInline autoPlay src={mediaUrl(item.id)}
         onLoadedMetadata={(e) => {
-          const v = e.currentTarget, at = positions.get(item.id) ?? 0;
+          const v = e.currentTarget;
+          const at = (item.resume !== undefined && !played.current ? item.resume : positions.get(item.id)) ?? 0;
           if (at > 1 && at < v.duration - 3) v.currentTime = at;
           if (!v.videoWidth) toast("This browser can't show this video's picture. Open it on the laptop.");
         }}
         onPlaying={() => { played.current = true; errors.current = 0; }}
-        onTimeUpdate={(e) => { if (e.currentTarget.currentTime > 0) positions.set(item.id, e.currentTarget.currentTime); }}
-        onEnded={() => positions.delete(item.id)}
+        onTimeUpdate={(e) => moved(e.currentTarget)}
+        onPause={save}
+        onEnded={() => { save(); positions.delete(item.id); if (item.resume !== undefined) item.resume = null; }}
         onError={error}>
         {chosen && <track key={chosen.id} default kind="subtitles" label={chosen.label} srcLang={chosen.lang || undefined} src={subUrl(item.id, chosen.id)} />}
       </video>

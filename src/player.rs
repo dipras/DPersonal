@@ -626,7 +626,10 @@ impl Player {
         PlayerHandle(self.inner.clone())
     }
 
-    pub fn load(&self, item_id: &str) -> Result<()> {
+    /// Play a video, from `start` seconds if given.
+    pub fn load(&self, item_id: &str, start: Option<u32>) -> Result<()> {
+        // An option, not a seek afterwards: the first frame shown is the right one.
+        let _ = self.inner.command(&["set", "start", &start.map_or("none".into(), |s| s.to_string())]);
         self.inner.command(&["loadfile", &format!("vault://{item_id}"), "replace"])?;
         let _ = self.inner.command(&["set", "pause", "no"]);
         Ok(())
@@ -926,6 +929,7 @@ pub mod tests {
             sha256: String::new(),
             thumb: None,
             subs: Vec::new(),
+            resume: None,
         });
         let shared = Arc::new(Shared::new());
         shared.set_session(Session { vault, master, index: Mutex::new(index), subs: Default::default() });

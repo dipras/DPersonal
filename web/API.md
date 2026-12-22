@@ -87,6 +87,7 @@ Needs login. Items sorted newest first (`modified` desc).
 - `kind`: `"image"` or `"video"`.
 - `thumb`: thumbnail id or null (videos get one after first playback on the laptop).
 - `tags`: own tags (only Unsorted items have them; album items use the album's tags).
+- `resume`: seconds where the video was left, or null. Only sent while private is unlocked on this device.
 - `playable`: false when Android Chrome can't show it (HEIC, TIFF, AVI, WMV, ...).
   Show the tile with a badge and, when opened, a "Can't open on phone" message instead of the media.
 
@@ -126,6 +127,7 @@ Tags are normalized by the server (lowercase, no leading `#`, single spaces).
 | `DELETE /api/albums/{id}` | | The album goes away; its media moves to Unsorted (nothing is deleted). |
 | `POST /api/items/move` | `{ "ids": [...], "album": "<albumId>" \| null }` | null = Unsorted. Moving into an album drops the items' own tags. |
 | `POST /api/items/tags` | `{ "ids": [...], "add": [...], "remove": [...] }` | Only for Unsorted items (album items use album tags). |
+| `POST /api/items/position` | `{ "id": "...", "pos": 754.2, "dur": 5400 }` | Where a video was left, in seconds. Forgotten near the start or end, and for videos under a minute. |
 | `POST /api/items/delete` | `{ "ids": [...] }` | Permanent. Confirm in the UI first. |
 
 ## Upload (needs private unlocked)

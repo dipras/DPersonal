@@ -107,6 +107,9 @@ impl App {
         self.tags.retain(|t| tags.contains(t));
         self.all_tags = tags;
 
+        let mut unfinished: Vec<usize> = (0..items.len()).filter(|&i| items[i].resume.is_some()).collect();
+        unfinished.sort_by_key(|&i| std::cmp::Reverse(items[i].resume.map(|r| r.at)));
+        self.unfinished = unfinished;
         self.items = items;
         self.albums = albums;
         self.album_ids = ids;
@@ -226,6 +229,16 @@ impl App {
         self.anchor = None;
         self.tag_input.clear();
         self.recompute_view();
+    }
+
+    /// Continue a video from the home page.
+    pub(super) fn open_unfinished(&mut self, id: &str) {
+        let Some(it) = self.items.iter().find(|it| it.id == id) else { return };
+        self.open_album(Self::album_of(&self.album_ids, it).map(str::to_string));
+        // Unsorted keeps its tag filter, which can hide the video.
+        if let Some(pos) = self.view.iter().position(|&i| self.items[i].id == id) {
+            self.open_viewer(pos);
+        }
     }
 
     pub(super) fn go_home(&mut self) {

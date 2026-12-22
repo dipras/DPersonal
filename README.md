@@ -55,6 +55,8 @@ Not on Linux: the Games tab (games already in a vault stay untouched), and drag 
 
 ## Video and subtitles
 
+A video continues where you left it, and the home page lists unfinished ones under **Continue watching** (right-click to remove one). Clips under a minute aren't remembered. Positions are stored with the media, so encrypted in private. A phone uses the same positions once private is unlocked on it; friends never see them.
+
 The desktop plays MKV and the other formats libmpv knows, with the subtitle tracks inside them. Subtitle files (SRT, VTT, ASS, SSA) next to a video are imported with it when the names match: `Film.mkv` + `Film.srt` or `Film.en.srt`, also inside a ZIP or RAR. For others use **CC → Add subtitle file** in the player, or drop them on the video. `J` switches subtitles. They are stored like the video, so encrypted in private.
 
 Phones get the same subtitles (without ASS styling; picture subtitles such as PGS only show on the desktop). MKV is not converted: Chrome plays H.264/VP9/AV1 video with AAC/MP3/Opus sound, but not AC-3 or DTS sound, and HEVC only on some devices. Safari doesn't play MKV.

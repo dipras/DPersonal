@@ -7,6 +7,8 @@ export interface Library { albums: Album[]; unsorted: Unsorted; tags: string[]; 
 export interface Item {
   id: string; name: string; kind: 'image' | 'video'; mime: string; size: number;
   added: number; modified: number; thumb: string | null; album: string; tags: string[]; playable: boolean;
+  /** Seconds where the video was left; only sent to the owner. */
+  resume?: number | null;
 }
 export interface Sub { id: string; label: string; lang: string; file: boolean }
 /** `silent`: the audio format, when browsers can't play it. */
@@ -90,6 +92,13 @@ export const api = {
   library: () => request<Library>(baseOf(space) + '/library'),
   items: (album: string) => request<Item[]>(baseOf(space) + '/items?album=' + encodeURIComponent(album)),
 
+  /** Where a video was left. Works while the page closes; failures don't matter. */
+  savePosition: (sp: Space, id: string, pos: number, dur: number) => {
+    fetch(baseOf(sp) + '/items/position', {
+      method: 'POST', credentials: 'same-origin', keepalive: true,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, pos, dur }),
+    }).catch(() => {});
+  },
   subs: (item: string) => request<Subs>(baseOf(space) + '/subs/' + encodeURIComponent(item)),
 
   createAlbum: (name: string) => post<{ id: string }>(baseOf(space) + '/albums', { name }),

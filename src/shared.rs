@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::crypto::{self, Key};
 use crate::games::Mount;
 use crate::importer::Progress;
-use crate::index::{Game, Index, Item, Kind, Sub};
+use crate::index::{Game, Index, Item, Kind, Resume, Sub};
 use crate::object;
 use crate::subs;
 use crate::vault::Vault;
@@ -114,6 +114,20 @@ impl Session {
         })?;
         let _ = fs::remove_file(self.vault.object_path(sub_id));
         Ok(())
+    }
+
+    /// Remember where a video was left. Saves only if there is something to change.
+    pub fn set_position(&self, item_id: &str, pos: f64, dur: f64) -> Result<()> {
+        let new = Resume::new(pos, dur, now());
+        {
+            let mut idx = self.index.lock().unwrap();
+            let Some(it) = idx.items.iter_mut().find(|it| it.id == item_id && it.kind == Kind::Video) else { return Ok(()) };
+            if it.resume.map(|r| r.pos) == new.map(|r| r.pos) {
+                return Ok(());
+            }
+            it.resume = new;
+        }
+        self.save_index()
     }
 
     /// Apply a change to the index and save it.

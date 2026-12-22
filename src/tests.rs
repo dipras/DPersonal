@@ -163,6 +163,7 @@ fn item_tags_persist_and_clear_on_move_to_album() {
             sha256: id.into(),
             thumb: None,
             subs: Vec::new(),
+            resume: None,
         });
     }
     let sess = Session { vault: v.clone(), master, index: Mutex::new(index), subs: Default::default() };

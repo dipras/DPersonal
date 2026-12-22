@@ -38,6 +38,26 @@ pub struct Item {
     /// Subtitle files added to a video.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subs: Vec<Sub>,
+    /// Where a video was left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Resume>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Resume {
+    /// Seconds.
+    pub pos: u32,
+    pub dur: u32,
+    /// When it was watched.
+    pub at: u64,
+}
+
+impl Resume {
+    /// None: nothing to continue (a short clip, just started, or in the credits).
+    pub fn new(pos: f64, dur: f64, at: u64) -> Option<Self> {
+        let end = (dur * 0.05).clamp(10.0, 300.0);
+        (dur >= 60.0 && pos >= 10.0 && pos < dur - end).then_some(Self { pos: pos as u32, dur: dur as u32, at })
+    }
 }
 
 /// A subtitle file (object `id`).
@@ -176,11 +196,19 @@ mod tests {
     }
 
     #[test]
+    fn resume_points() {
+        assert_eq!(Resume::new(100.0, 3600.0, 7), Some(Resume { pos: 100, dur: 3600, at: 7 }));
+        for (pos, dur) in [(5.0, 3600.0), (3500.0, 3600.0), (3600.0, 3600.0), (20.0, 40.0), (0.0, 0.0), (f64::NAN, 100.0)] {
+            assert_eq!(Resume::new(pos, dur, 7), None, "{pos} of {dur}");
+        }
+    }
+
+    #[test]
     fn items_without_tags_field_still_load() {
         let json = r#"{"version":2,"albums":[],"items":[
             {"id":"a","name":"1.jpg","kind":"image","mime":"image/jpeg","size":1,"added":0,"modified":0,"sha256":""}]}"#;
         let idx: Index = serde_json::from_str(json).unwrap();
-        assert!(idx.items[0].tags.is_empty());
+        assert!(idx.items[0].tags.is_empty() && idx.items[0].resume.is_none());
     }
 
     #[test]
