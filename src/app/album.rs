@@ -34,7 +34,7 @@ impl App {
                         if self.shared.private().is_none() {
                             return;
                         }
-                        if ui.button(format!("Move album to {}", self.other_name())).clicked() {
+                        if ui.button("Move album to…").clicked() {
                             transfer = true;
                             ui.close_menu();
                         }
@@ -126,7 +126,7 @@ impl App {
         }
         if let (true, Some(a)) = (transfer, &album) {
             let ids = self.items.iter().filter(|it| it.album.as_ref() == Some(&a.id)).map(|it| it.id.clone()).collect();
-            self.transfer(ctx, Moving { ids, target: MoveTarget::New(a.name.clone()), album: Some(a.id.clone()) });
+            self.open_move(ids, Some((a.id.clone(), a.name.clone())));
         }
         if let (true, Some(a)) = (export, &album) {
             self.export_album(a);
@@ -136,8 +136,8 @@ impl App {
             self.op(|s| s.set_album_tags(&id, tags));
         }
 
-        if let Some(a) = self.ui_selection_bar(ctx, current.as_deref(), current.is_none()) {
-            self.apply_selection(ctx, a);
+        if let Some(a) = self.ui_selection_bar(ctx, current.is_none()) {
+            self.apply_selection(a);
         }
         self.ui_progress(ctx);
 

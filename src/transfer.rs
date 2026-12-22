@@ -1,4 +1,4 @@
-//! Move media between the public library and the private vault.
+//! Move media between the public library, the private vault, and those of another library folder.
 //!
 //! Each item is copied into the other space (encrypted or decrypted on the way, in memory), read back and
 //! compared with its SHA-256, and added to the index there. Only then is the original deleted, so an
@@ -6,8 +6,9 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -18,6 +19,7 @@ use crate::index::Item;
 use crate::object::{self, ObjectReader};
 use crate::shared::{Session, Shared};
 use crate::subs::ObjectFile;
+use crate::vault::Vault;
 
 pub struct Job {
     pub from: Arc<Session>,
@@ -26,6 +28,64 @@ pub struct Job {
     pub dest: Dest,
     /// Moving this whole album: its tags and cover go along, and it is removed when empty.
     pub album: Option<String>,
+    /// `to` belongs to another library folder, not the open one.
+    pub outside: bool,
+    /// Name of the destination, for messages.
+    pub place: String,
+}
+
+impl Job {
+    /// Both sides are still open. Another vault stays open until private is locked here.
+    fn open(&self, st: &Shared) -> bool {
+        st.is_current(&self.from) && if self.outside { st.private().is_some() } else { st.is_current(&self.to) }
+    }
+}
+
+/// Another library folder (or an old standalone vault), not necessarily created yet.
+pub struct Found {
+    pub root: PathBuf,
+    /// None: a standalone private vault.
+    pub library: Option<Vault>,
+    pub private: Vault,
+}
+
+/// What a folder picked by the user holds, or where a new library in it would go.
+pub fn find(st: &Shared, dir: &Path) -> Result<Found> {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let is_lib = |p: &Path| Vault::library(p.to_path_buf()).exists();
+    let mut root = dir.to_path_buf();
+    let mut standalone = false;
+    if !is_lib(dir) {
+        if Vault::new(root.clone()).exists() {
+            match dir.parent().filter(|p| is_lib(p)) {
+                Some(p) => root = p.to_path_buf(), // the hidden folder itself was picked
+                None => standalone = true,
+            }
+        } else if fs::read_dir(dir).with_context(|| format!("can't read {}", dir.display()))?.next().is_some() {
+            root = dir.join("DPersonal Library");
+        }
+    }
+    if real(&root).starts_with(real(&st.library().root)) || real(dir).starts_with(real(&st.library().root)) {
+        bail!("That's the library you have open.");
+    }
+    let private = if standalone { root.clone() } else { root.join(crate::config::PRIVATE_DIR) };
+    Ok(Found { library: (!standalone).then(|| Vault::library(root.clone())), private: Vault::new(private), root })
+}
+
+/// Open the library or private vault of another folder; a private vault that doesn't exist is created.
+pub fn open(vault: Vault, password: &str) -> Result<Session> {
+    let (master, index) = if vault.plain {
+        (zeroize::Zeroizing::new([0; 32]), vault.open_plain()?)
+    } else if vault.exists() {
+        vault.unlock(password)?
+    } else {
+        let new = vault.create(password)?;
+        if vault.root.ends_with(crate::config::PRIVATE_DIR) {
+            crate::library::hide(&vault.root);
+        }
+        new
+    };
+    Ok(Session { vault, master, index: Mutex::new(index), subs: Default::default() })
 }
 
 /// Copy object `id` under a new id. Returns the new id.
@@ -34,7 +94,7 @@ fn copy_object(st: &Shared, job: &Job, id: &str, sha256: Option<&str>, report: &
     let len = reader.len();
     let new = crypto::random_id();
     let dst = job.to.vault.object_path(&new);
-    let open = || st.is_current(&job.from) && st.is_current(&job.to);
+    let open = || job.open(st);
     let src = Counting { inner: ObjectFile::new(reader, Default::default(), open), n: 0, on_read: |n: u64| report("Copying", n) };
     let copied = object::encrypt_to(job.to.key(), &new, src, len, &dst)?;
     let check = || -> Result<()> {
@@ -115,7 +175,7 @@ fn finish_album(job: &Job, album: &str, new_ids: &HashMap<String, String>) -> Re
 
 /// Run on its own thread. Caller must set `st.importing` first.
 pub fn run(st: Arc<Shared>, job: Job) {
-    let place = if job.to.vault.plain { "Library" } else { "Private" };
+    let place = &job.place;
     let items: Vec<Item> = {
         let idx = job.from.index.lock().unwrap();
         idx.items.iter().filter(|i| job.ids.contains(&i.id)).cloned().collect()
@@ -126,10 +186,25 @@ pub fn run(st: Arc<Shared>, job: Job) {
         *st.progress.lock().unwrap() = Some(p.clone());
         st.notify();
     };
-    let open = || st.is_current(&job.from) && st.is_current(&job.to);
+    let open = || job.open(&st);
+    // The other index was read when the dialog opened; an earlier move may have added to it since.
+    let mut readable = true;
+    if job.outside {
+        match job.to.vault.load_index(&job.to.master) {
+            Ok(i) if job.to.vault.exists() => *job.to.index.lock().unwrap() = i,
+            Ok(_) => readable = false,
+            Err(e) => {
+                readable = false;
+                p.errors.push(format!("{e:#}"));
+            }
+        }
+        if !readable {
+            p.errors.push(format!("{place} can't be reached. Nothing was moved."));
+        }
+    }
     let mut new_ids = HashMap::new();
     for item in &items {
-        if !open() {
+        if !readable || !open() {
             break;
         }
         p.title = format!("Moving {} of {total} to {place}", p.done + 1);
@@ -194,7 +269,6 @@ mod tests {
     use super::*;
     use crate::importer;
     use crate::index::Resume;
-    use std::sync::Mutex;
 
     #[test]
     fn move_between_library_and_private() {
@@ -236,6 +310,8 @@ mod tests {
             ids: ids.to_vec(),
             dest,
             album,
+            outside: false,
+            place: String::new(),
         };
         run(st.clone(), job(&library, &private, &ids, Dest::Named(album.name.clone()), Some(album.id.clone())));
         assert!(st.progress.lock().unwrap().is_none(), "{:?}", st.progress.lock().unwrap());
@@ -294,6 +370,76 @@ mod tests {
         st.lock();
         run(st.clone(), job(&private, &library, &[same[0].id.clone()], Dest::Album(None), None));
         assert!(library.index.lock().unwrap().items.is_empty() && private.find(&same[0].id).is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn move_to_another_library() {
+        let dir = std::env::temp_dir().join(format!("dpv-other-{}", crypto::random_id()));
+        let st = Arc::new(Shared::for_test(&dir));
+        crate::library::setup(&st, &dir.join("lib"), false).unwrap();
+        st.set_session(open(st.vault(), "private-pass").unwrap());
+        for n in 0..3u8 {
+            fs::write(dir.join(format!("{n}.mkv")), vec![n + 1; 70_000]).unwrap();
+        }
+        st.desktop_private.store(true, Ordering::SeqCst);
+        importer::run(st.clone(), (0..3).map(|n| dir.join(format!("{n}.mkv"))).collect(), None);
+        let private = st.private().unwrap();
+        let ids: Vec<String> = private.index.lock().unwrap().items.iter().map(|i| i.id.clone()).collect();
+        assert_eq!(ids.len(), 3);
+
+        // The open library (or anything in it) is refused; a used folder gets a subfolder.
+        assert!(find(&st, &dir.join("lib")).is_err() && find(&st, &dir.join("lib/.cache")).is_err());
+        let disk = dir.join("disk");
+        fs::create_dir_all(disk.join("stuff")).unwrap();
+        let f = find(&st, &disk).unwrap();
+        assert_eq!(f.root, disk.join("DPersonal Library"));
+        f.library.as_ref().unwrap().create("").unwrap();
+        assert_eq!(find(&st, &disk).unwrap().root, f.root);
+
+        drop(open(f.private.clone(), "other-pass").unwrap()); // creates it
+        assert!(open(f.private.clone(), "wrong-pass").is_err());
+        assert_eq!(find(&st, &f.private.root).unwrap().root, f.root, "the hidden folder leads to its library");
+        let job = |to: Arc<Session>, id: &String| Job {
+            from: private.clone(),
+            to,
+            ids: vec![id.clone()],
+            dest: Dest::Named("Trip".into()),
+            album: None,
+            outside: true,
+            place: "disk".into(),
+        };
+        // Two sessions opened before either move: the second must not undo the first.
+        let (a, b) = (Arc::new(open(f.private.clone(), "other-pass").unwrap()), Arc::new(open(f.private.clone(), "other-pass").unwrap()));
+        run(st.clone(), job(a, &ids[0]));
+        run(st.clone(), job(b, &ids[1]));
+        assert!(st.progress.lock().unwrap().is_none(), "{:?}", st.progress.lock().unwrap());
+        assert_eq!(private.index.lock().unwrap().items.len(), 1);
+        assert!(!private.vault.object_path(&ids[0]).exists());
+
+        // The other disk is gone, or private is locked: nothing moves.
+        let c = Arc::new(open(f.private.clone(), "other-pass").unwrap());
+        fs::rename(&disk, dir.join("unplugged")).unwrap();
+        run(st.clone(), job(c.clone(), &ids[2]));
+        assert!(!st.progress.lock().unwrap().as_ref().unwrap().errors.is_empty());
+        fs::rename(dir.join("unplugged"), &disk).unwrap();
+        st.lock();
+        run(st.clone(), job(c, &ids[2]));
+        assert!(private.find(&ids[2]).is_some() && private.vault.object_path(&ids[2]).exists());
+
+        // Open that library in the app: both files are there, readable with its own password.
+        crate::library::switch(&st, &f.root).unwrap();
+        assert!(st.private().is_none() && st.public().is_some());
+        let s = open(st.vault(), "other-pass").unwrap();
+        let items = s.index.lock().unwrap().items.clone();
+        assert_eq!((items.len(), s.index.lock().unwrap().albums.len()), (2, 1));
+        for (i, item) in items.iter().enumerate() {
+            let data = object::read_all(s.key(), &item.id, &s.vault.object_path(&item.id)).unwrap();
+            assert_eq!(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&data)), item.sha256, "file {i}");
+        }
+        // A folder without a library changes nothing.
+        assert!(crate::library::switch(&st, &dir.join("disk/stuff")).is_err());
+        assert_eq!(st.library().root, f.root);
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -60,8 +60,8 @@ impl App {
         }
 
         // Media section (tag filter active) supports selection like an album page.
-        if let Some(a) = self.ui_selection_bar(ctx, None, true) {
-            self.apply_selection(ctx, a);
+        if let Some(a) = self.ui_selection_bar(ctx, true) {
+            self.apply_selection(a);
         }
         self.ui_progress(ctx);
 
@@ -215,7 +215,7 @@ impl App {
     }
 
     /// Bottom bar while items are selected. `taggable`: the items are Unsorted (own tags).
-    pub(super) fn ui_selection_bar(&mut self, ctx: &egui::Context, current: Option<&str>, taggable: bool) -> Option<SelAction> {
+    pub(super) fn ui_selection_bar(&mut self, ctx: &egui::Context, taggable: bool) -> Option<SelAction> {
         let armed = self.delete_sel_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
         let sel_tags: Vec<String> = if taggable {
             self.items
@@ -251,14 +251,8 @@ impl App {
                     if ui.button("Export…").on_hover_text("Save copies as normal files").clicked() {
                         out = Some(SelAction::Export);
                     }
-                    if self.shared.private().is_some() {
-                        let label = format!("Move to {}…", self.other_name());
-                        if let Some(t) = move_menu(ui, &label, &self.other_albums, None, true, &mut self.new_album_name) {
-                            out = Some(SelAction::Transfer(t));
-                        }
-                    }
-                    if let Some(t) = move_menu(ui, "Move to…", &self.albums, current, current.is_some(), &mut self.new_album_name) {
-                        out = Some(SelAction::Move(t));
+                    if self.shared.private().is_some() && ui.button("Move to…").clicked() {
+                        out = Some(SelAction::Move);
                     }
                     if taggable {
                         if !sel_tags.is_empty() {
@@ -282,13 +276,12 @@ impl App {
         out
     }
 
-    pub(super) fn apply_selection(&mut self, ctx: &egui::Context, action: SelAction) {
+    pub(super) fn apply_selection(&mut self, action: SelAction) {
         let ids: Vec<String> = self.selected.iter().cloned().collect();
         let n = ids.len();
         match action {
             SelAction::Export => self.export_selected(),
-            SelAction::Move(t) => self.move_items(ctx, ids, t),
-            SelAction::Transfer(target) => self.transfer(ctx, Moving { ids, target, album: None }),
+            SelAction::Move => self.open_move(ids, None),
             SelAction::Delete => {
                 self.delete_sel_armed = None;
                 if self.op(|s| s.delete_items(&ids)) {

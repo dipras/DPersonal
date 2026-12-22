@@ -49,6 +49,8 @@ impl App {
         let server_err = crate::server::last_error();
         let lib_path = self.shared.library().root.display().to_string();
         let mut quit = false;
+        let mut change_lib = false;
+        let importing = self.shared.importing.load(Ordering::SeqCst);
         modal(ctx, "settings", 400.0, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Settings").size(16.0).strong());
@@ -73,6 +75,8 @@ impl App {
                     save |= switch(ui, &mut form.delete_after, "Delete originals after import").changed();
                 });
                 row(ui, "Library", |ui| {
+                    let r = ui.add_enabled(!importing, link("Change")).on_hover_text("Open a library in another folder. Private gets locked.");
+                    change_lib = r.clicked();
                     ui.add(egui::Label::new(RichText::new(&lib_path).color(MUTED).small()).truncate()).on_hover_text(&lib_path);
                 });
 
@@ -251,6 +255,11 @@ impl App {
                 });
             }
         }
+        if change_lib {
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                return self.change_library(ctx, &dir);
+            }
+        }
         if quit {
             self.shared.quit.store(true, Ordering::SeqCst);
             self.shared.close_window();
@@ -263,6 +272,34 @@ impl App {
                 f.net1.zeroize();
                 f.net2.zeroize();
             }
+        }
+    }
+}
+
+impl App {
+    fn change_library(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
+        let res = crate::transfer::find(&self.shared, dir).and_then(|f| {
+            // Not while something is being written to the current one.
+            if self.shared.importing.swap(true, Ordering::SeqCst) {
+                anyhow::bail!("{BUSY}");
+            }
+            self.close_viewer(ctx);
+            let res = crate::library::switch(&self.shared, &f.root);
+            self.shared.importing.store(false, Ordering::SeqCst);
+            res
+        });
+        if let Err(e) = res {
+            if let Some(form) = &mut self.settings {
+                form.msg = format!("{e:#}");
+                form.ok = false;
+            }
+            return;
+        }
+        self.settings = None;
+        self.lock_now(ctx, "");
+        self.toast(format!("Opened {}", self.shared.library().root.display()));
+        if self.shared.config.lock().unwrap().server_enabled {
+            let _ = crate::server::start(&self.shared); // no network password there yet: the error shows in Settings
         }
     }
 }

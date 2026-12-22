@@ -190,8 +190,32 @@ const SCENES: &[Scene] = &[
         *a.shared.progress.lock().unwrap() = None;
         a.selected = a.view.iter().take(3).map(|&i| a.items[i].id.clone()).collect();
     }),
-    ("move-menu", |_, ctx| click(ctx, pos2(647.0, 695.0))),
+    ("move", |a, _| {
+        for n in 0..40 {
+            let _ = a.shared.session().unwrap().create_album(&format!("Album {n}"));
+        }
+        a.reload_items();
+        let ids = a.selected.iter().cloned().collect();
+        a.open_move(ids, None);
+    }),
+    ("move-search", |_, ctx| {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("inject"), vec![egui::Event::Text("Album 1".into())]));
+    }),
+    ("move-other", |a, _| {
+        let dir = a.shared.library().root.with_file_name("Backup disk");
+        Vault::library(dir.clone()).create("").unwrap();
+        a.move_to_other(&dir, false);
+    }),
+    ("move-other-private", |a, _| {
+        let dir = a.shared.library().root.with_file_name("Backup disk");
+        a.move_to_other(&dir, true);
+    }),
+    ("move-album", |a, _| {
+        let al = a.albums.iter().find(|x| x.name == "Bali").unwrap().clone();
+        a.open_move(Vec::new(), Some((al.id, al.name)));
+    }),
     ("photo", |a, _| {
+        a.dialog = None;
         a.selected.clear();
         a.open_viewer(1);
     }),

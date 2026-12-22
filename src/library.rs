@@ -32,6 +32,25 @@ pub fn setup(st: &Shared, root: &Path, move_old_vault: bool) -> Result<()> {
     Ok(())
 }
 
+/// Open the library at `root` instead of the current one. Locks private. On failure the current one stays.
+pub fn switch(st: &Shared, root: &Path) -> Result<()> {
+    let lib = Vault::library(root.to_path_buf());
+    if !lib.exists() {
+        bail!("No library in that folder.");
+    }
+    lib.open_plain()?; // readable?
+    st.lock();
+    let old = std::mem::replace(&mut st.config.lock().unwrap().library_path, root.to_path_buf());
+    let res = st.save_config().and_then(|_| st.open_public());
+    if res.is_err() {
+        st.config.lock().unwrap().library_path = old;
+        let _ = st.save_config();
+        let _ = st.open_public();
+    }
+    crate::server::revoke_all(st); // phones log in to this library anew
+    res.map(|_| ())
+}
+
 /// An old standalone vault that `setup` would move.
 pub fn old_vault(st: &Shared) -> Option<PathBuf> {
     let c = st.config.lock().unwrap();

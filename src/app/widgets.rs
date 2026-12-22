@@ -75,38 +75,6 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, label: &str, all_tags: &[String], exis
     out
 }
 
-/// "Move to…" menu: other albums, Unsorted (if `unsorted`), or a new album.
-pub(super) fn move_menu(ui: &mut egui::Ui, label: &str, albums: &[Album], current: Option<&str>, unsorted: bool, new_name: &mut String) -> Option<MoveTarget> {
-    let mut out = None;
-    ui.menu_button(label, |ui| {
-        ui.set_min_width(230.0);
-        let mut sorted: Vec<&Album> = albums.iter().filter(|a| Some(a.id.as_str()) != current).collect();
-        sorted.sort_by_key(|a| a.name.to_lowercase());
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for a in sorted {
-                if ui.add(egui::Button::new(format!("{}  {}", icon::ALBUM, a.name)).frame(false)).clicked() {
-                    out = Some(MoveTarget::To(Some(a.id.clone())));
-                    ui.close_menu();
-                }
-            }
-        });
-        if unsorted && ui.add(egui::Button::new(RichText::new("Unsorted").color(MUTED)).frame(false)).clicked() {
-            out = Some(MoveTarget::To(None));
-            ui.close_menu();
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(new_name).hint_text("New album").desired_width(140.0).margin(Margin::symmetric(8, 5)));
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if (ui.add(primary("Create")).clicked() || enter) && !new_name.trim().is_empty() {
-                out = Some(MoveTarget::New(std::mem::take(new_name)));
-                ui.close_menu();
-            }
-        });
-    });
-    out
-}
-
 /// Centered form on the bare background.
 pub(super) fn auth_card(ctx: &egui::Context, heading: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::CentralPanel::default().frame(Frame::default().fill(BG)).show(ctx, |_ui| {});
@@ -169,7 +137,7 @@ pub(super) fn chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
 pub(super) fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, current: T, options: &[(T, String)]) -> Option<T> {
     let mut picked = None;
     let id = ui.id().with("segmented");
-    ui.scope(|ui| {
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let w = &mut ui.visuals_mut().widgets;
         for v in [&mut w.hovered, &mut w.active] {

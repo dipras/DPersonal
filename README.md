@@ -47,7 +47,9 @@ Not on Linux: the Games tab (games already in a vault stay untouched), and drag 
 
 **+ Add → Files…** (into the open album), **+ Add → Folder…**, or drag & drop. A folder becomes an album; its subfolders become albums. A ZIP or RAR becomes one album named after the archive (multi-part RAR: pick `.part1.rar`). Encrypted archives are not supported.
 
-**Move between Library and Private** (private unlocked): **Move to Private…** / **Move to Library…** in the viewer (**⋯**) and for selected media, or **⋯ → Move album to …** for a whole album with its tags and cover. Subtitles and the watching position go along. Each file is verified in its new place before the original is deleted. Moving to the Library asks first: friends can see it from then on. On an SSD, traces of a file that was in the Library can remain on the disk after it moves to Private.
+**Move** (private unlocked): **Move to…** in the viewer (**⋯**) and for selected media, or **⋯ → Move album to…** for a whole album with its tags and cover. Pick an album in the same place, in **Library** / **Private**, or in **Another vault**: a DPersonal library in another folder or on another disk, or its private vault (with its own master password). If there is none yet, it can be created there. Subtitles and the watching position go along. Each file is verified in its new place before the original is deleted. Moving out of Private into a library asks first: it is no longer encrypted there. On an SSD, traces of a file that was in the Library can remain on the disk after it moves to Private.
+
+To open the other library: Settings → Library → **Change**. This locks private; phones log in with that library's network password.
 
 **Export**: **Save as…** in the viewer (**⋯** or `Ctrl+S`), **Export…** for selected media, or **⋯ → Export album…**. It saves copies as normal files (from private too, so those copies are not encrypted), with their subtitle files, and checks them against the stored checksum. Existing files are never overwritten, except the one you pick in Save as.
 

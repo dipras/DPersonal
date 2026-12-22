@@ -6,6 +6,9 @@ impl App {
     // ------------------------------------------------------------ dialogs
 
     pub(super) fn ui_dialog(&mut self, ctx: &egui::Context) {
+        if matches!(self.dialog, Some(Dialog::Move(_))) {
+            return self.ui_move(ctx);
+        }
         let Some(dialog) = &mut self.dialog else { return };
         let mut close = false;
         let mut submit = false;
@@ -13,7 +16,8 @@ impl App {
             Dialog::NewAlbum { .. } => "New album".to_string(),
             Dialog::Rename { .. } => "Rename album".to_string(),
             Dialog::DeleteAlbum { name, .. } => format!("Delete \"{}\"?", truncate(name, 30)),
-            Dialog::Publish { .. } => "Move to Library".to_string(),
+            Dialog::Publish { moving, .. } => format!("Move to {}", truncate(&moving.place, 30)),
+            Dialog::Move(_) => return,
         };
         modal(ctx, "dialog", 340.0, |ui| {
                 modal_title(ui, &title);
@@ -33,9 +37,14 @@ impl App {
                     Dialog::DeleteAlbum { .. } => {
                         ui.label(RichText::new("Its media moves to Unsorted.").color(MUTED));
                     }
-                    Dialog::Publish { what, .. } => {
-                        ui.label(format!("Move {what} to the Library?"));
-                        ui.label(RichText::new("It will no longer be encrypted, and friends with the network password can see it.").color(MUTED));
+                    Dialog::Move(_) => {}
+                    Dialog::Publish { what, moving } => {
+                        ui.label(format!("Move {what}?"));
+                        ui.label(RichText::new(if moving.outside {
+                            "It will no longer be encrypted: anyone who can open that folder can see it."
+                        } else {
+                            "It will no longer be encrypted, and friends with the network password can see it."
+                        }).color(MUTED));
                     }
                 }
                 ui.add_space(8.0);
@@ -73,7 +82,7 @@ impl App {
                 Dialog::NewAlbum { name, .. } => sess.create_album(name).map(|_| ()),
                 Dialog::Rename { id, name, .. } => sess.rename_album(id, name),
                 Dialog::DeleteAlbum { id, .. } => sess.delete_album(id),
-                Dialog::Publish { .. } => return, // handled above
+                Dialog::Publish { .. } | Dialog::Move(_) => return, // handled above
             };
             match res {
                 Ok(()) => {
@@ -86,7 +95,7 @@ impl App {
                 }
                 Err(e) => match self.dialog.as_mut().unwrap() {
                     Dialog::NewAlbum { err, .. } | Dialog::Rename { err, .. } => *err = format!("{e:#}"),
-                    Dialog::DeleteAlbum { .. } | Dialog::Publish { .. } => self.toast(format!("{e:#}")),
+                    Dialog::DeleteAlbum { .. } | Dialog::Publish { .. } | Dialog::Move(_) => self.toast(format!("{e:#}")),
                 },
             }
         }

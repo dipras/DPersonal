@@ -35,6 +35,7 @@ mod dialogs;
 mod game_list;
 mod import;
 mod motion;
+mod move_to;
 mod settings;
 mod shell;
 mod tag_filter;
@@ -46,6 +47,7 @@ mod window_test;
 
 use import::BUSY;
 use motion::*;
+use move_to::MoveDialog;
 use tag_filter::*;
 use theme::*;
 use widgets::*;
@@ -161,9 +163,7 @@ enum Action {
     Step(i32),
     ToggleFullscreen,
     Delete,
-    Move(MoveTarget),
-    /// To the other space (Library / Private).
-    Transfer(MoveTarget),
+    Move,
     SetCover,
     SaveAs,
     Tag(String),
@@ -175,23 +175,28 @@ enum Action {
 
 enum SelAction {
     Export,
-    Move(MoveTarget),
-    Transfer(MoveTarget),
+    Move,
     Delete,
     Tag(String),
     Untag(String),
 }
 
-/// Media to move to the other space.
+/// Media to move to another space.
 struct Moving {
     ids: Vec<String>,
     target: MoveTarget,
     /// The whole album.
     album: Option<String>,
+    to: Arc<Session>,
+    /// `to` belongs to another library folder.
+    outside: bool,
+    /// Name of the destination.
+    place: String,
 }
 
 enum Dialog {
-    /// Private → Library: visible to friends from then on.
+    Move(Box<MoveDialog>),
+    /// Private → a library: not encrypted from then on.
     Publish { moving: Moving, what: String },
     NewAlbum { name: String, err: String },
     Rename { id: String, name: String, err: String },
@@ -259,8 +264,6 @@ pub struct App {
     items: Vec<Item>,
     albums: Vec<Album>,
     album_ids: HashSet<String>,
-    /// Albums of the other space, while private is unlocked.
-    other_albums: Vec<Album>,
     index_version: u64,
 
     // albums home
@@ -295,7 +298,6 @@ pub struct App {
     anchor: Option<usize>,
     delete_sel_armed: Option<Instant>,
     tag_input: String,
-    new_album_name: String,
 
     // thumbnails
     /// Texture, frame it was last drawn, when it was loaded (it fades in).
@@ -358,7 +360,6 @@ impl App {
             items: Vec::new(),
             albums: Vec::new(),
             album_ids: HashSet::new(),
-            other_albums: Vec::new(),
             index_version: u64::MAX,
             place: Place::Albums,
             cards: Vec::new(),
@@ -385,7 +386,6 @@ impl App {
             anchor: None,
             delete_sel_armed: None,
             tag_input: String::new(),
-            new_album_name: String::new(),
             textures: HashMap::new(),
             pending: HashSet::new(),
             failed: HashSet::new(),

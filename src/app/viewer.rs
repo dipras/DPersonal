@@ -332,12 +332,9 @@ impl App {
                                 action = Some(Action::SetCover);
                                 ui.close_menu();
                             }
-                            if let Some(t) = move_menu(ui, "Move to", &self.albums, item_album.as_deref(), item_album.is_some(), &mut self.new_album_name) {
-                                action = Some(Action::Move(t));
-                            }
-                            let label = format!("Move to {}", self.other_name());
-                            if let Some(t) = move_menu(ui, &label, &self.other_albums, None, true, &mut self.new_album_name) {
-                                action = Some(Action::Transfer(t));
+                            if ui.button("Move to…").clicked() {
+                                action = Some(Action::Move);
+                                ui.close_menu();
                             }
                         });
                     });
@@ -483,14 +480,9 @@ impl App {
                     v.delete_armed = Some(Instant::now());
                 }
             }
-            Some(Action::Move(t)) => {
+            Some(Action::Move) => {
                 if let Some(id) = self.viewer.as_ref().map(|v| v.item.id.clone()) {
-                    self.move_items(ctx, vec![id], t);
-                }
-            }
-            Some(Action::Transfer(target)) => {
-                if let Some(id) = self.viewer.as_ref().map(|v| v.item.id.clone()) {
-                    self.transfer(ctx, Moving { ids: vec![id], target, album: None });
+                    self.open_move(vec![id], None);
                 }
             }
             Some(Action::SaveAs) => self.save_current_as(),
