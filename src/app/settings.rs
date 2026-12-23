@@ -226,13 +226,7 @@ impl App {
             });
         });
         if let Some(on) = toggle_server {
-            self.shared.config.lock().unwrap().server_enabled = on;
-            let _ = self.shared.save_config();
-            if on {
-                let _ = crate::server::start(&self.shared);
-            } else {
-                crate::server::stop();
-            }
+            crate::server::set_enabled(&self.shared, on);
         }
         if apply_port {
             self.shared.config.lock().unwrap().server_port = form.port;

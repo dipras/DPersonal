@@ -548,6 +548,7 @@ impl eframe::App for App {
             self.lock_now(ctx, "Private locked.");
         }
 
+        crate::tray::refresh();
         self.poll_player(ctx);
         self.poll_loader(ctx);
         let msgs: Vec<String> = self.shared.game_msgs.lock().unwrap().drain(..).collect();

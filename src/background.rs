@@ -22,6 +22,7 @@ pub fn wait(rx: &Receiver<bool>) -> Option<bool> {
                 DispatchMessageW(&msg);
             }
         }
+        crate::tray::refresh();
         match rx.try_recv() {
             Ok(m) => return Some(m),
             Err(TryRecvError::Disconnected) => return None,

@@ -111,6 +111,17 @@ pub fn start(st: &Arc<Shared>) -> Result<()> {
     res
 }
 
+/// Switch phone access on or off and remember it (settings and tray).
+pub fn set_enabled(st: &Arc<Shared>, on: bool) {
+    st.config.lock().unwrap().server_enabled = on;
+    let _ = st.save_config();
+    if on {
+        let _ = start(st); // the error shows in Settings
+    } else {
+        stop();
+    }
+}
+
 fn listen(bind: Bind, port: u16) -> Result<TcpListener> {
     use socket2::{Domain, Socket, Type};
     let addr = match bind {

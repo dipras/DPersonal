@@ -41,6 +41,7 @@ flate2 = "1"
 futures-util = { version = "0.3.34", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.21", default-features = false }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",

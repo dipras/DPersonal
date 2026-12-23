@@ -27,6 +27,8 @@ mod shared;
 mod subs;
 mod thumbs;
 mod transfer;
+#[cfg_attr(not(windows), path = "tray_linux.rs")]
+mod tray;
 mod upload;
 mod vault;
 
@@ -84,9 +86,10 @@ fn main() -> eframe::Result<()> {
     let _ = shared.open_public(); // a broken index shows as the setup screen
     shared::spawn_autolock(shared.clone());
     let (tx, rx) = mpsc::channel::<bool>(); // true = show, false = stop
-    {
+    // What a second `dpersonal` or the tray icon asks for.
+    let handle: Arc<dyn Fn(instance::Signal) + Send + Sync> = {
         let st = shared.clone();
-        instance.listen(move |sig| match sig {
+        Arc::new(move |sig| match sig {
             instance::Signal::Show if st.window_open.load(Ordering::SeqCst) => st.focus_window(),
             instance::Signal::Show => {
                 let _ = tx.send(true);
@@ -98,8 +101,13 @@ fn main() -> eframe::Result<()> {
                 }
                 let _ = tx.send(false);
             }
-        });
+        })
+    };
+    {
+        let h = handle.clone();
+        instance.listen(move |sig| h(sig));
     }
+    tray::start(shared.clone(), handle);
     if shared.config.lock().unwrap().server_enabled {
         let _ = server::start(&shared); // the error shows in Settings
     }
@@ -119,6 +127,7 @@ fn main() -> eframe::Result<()> {
         }
     }
     server::stop();
+    tray::stop();
     shared.lock();
     Ok(())
 }
