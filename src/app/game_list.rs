@@ -2,6 +2,9 @@
 
 use super::*;
 
+const VERACRYPT_TITLE: &str = "Install VeraCrypt to add games";
+const VERACRYPT_URL: &str = "https://veracrypt.io/en/Downloads.html";
+
 impl App {
     pub(super) fn open_games(&mut self) {
         self.place = Place::Games;
@@ -11,13 +14,48 @@ impl App {
         self.recompute_view();
     }
 
+    /// Look for VeraCrypt; says so when it has just been installed.
+    fn check_veracrypt(&mut self) {
+        self.vc_checked = Instant::now();
+        let found = games::VeraCrypt::find().is_some();
+        if found && !self.vc_ok {
+            self.toast("VeraCrypt is ready.");
+            if matches!(self.game_dialog, Some(GameDialog::NeedVeraCrypt)) {
+                self.game_dialog = None;
+            }
+        }
+        self.vc_ok = found;
+    }
+
+    /// Adding a game needs VeraCrypt: without it, show how to get it.
+    fn veracrypt_ready(&mut self) -> bool {
+        self.vc_ok = games::VeraCrypt::find().is_some();
+        if !self.vc_ok {
+            self.game_dialog = Some(GameDialog::NeedVeraCrypt);
+        }
+        self.vc_ok
+    }
+
+    fn recheck_veracrypt(&mut self) {
+        self.check_veracrypt();
+        if !self.vc_ok {
+            self.toast("VeraCrypt isn't installed yet.");
+        }
+    }
+
     pub(super) fn pick_game_folder(&mut self) {
+        if !self.veracrypt_ready() {
+            return;
+        }
         if let Some(dir) = rfd::FileDialog::new().set_title("Game folder").pick_folder() {
             self.start_game_scan(dir);
         }
     }
 
     pub(super) fn pick_game_archive(&mut self) {
+        if !self.veracrypt_ready() {
+            return;
+        }
         if let Some(file) = rfd::FileDialog::new().set_title("Game archive").add_filter("ZIP / RAR", crate::archive::EXTENSIONS).pick_file() {
             self.start_game_scan(file);
         }
@@ -26,6 +64,9 @@ impl App {
     pub(super) fn start_game_scan(&mut self, dir: PathBuf) {
         if self.shared.importing.load(Ordering::SeqCst) {
             return self.toast("Wait for the current import to finish.");
+        }
+        if !self.veracrypt_ready() {
+            return;
         }
         let (tx, rx) = mpsc::channel();
         let st = self.shared.clone();
@@ -42,6 +83,10 @@ impl App {
     }
 
     pub(super) fn ui_games(&mut self, ctx: &egui::Context) {
+        // Back from the installer: notice it without a click.
+        if !self.vc_ok && self.vc_checked.elapsed() > Duration::from_secs(2) && ctx.input(|i| i.focused) {
+            self.check_veracrypt();
+        }
         let mut lock = false;
         let mut add = false;
         let mut add_archive = false;
@@ -97,13 +142,27 @@ impl App {
         let mut recheck = false;
         egui::CentralPanel::default().frame(body_frame()).show(ctx, |ui| {
             ui.set_opacity(self.page_fade(ctx));
+            if !self.vc_ok && self.games.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() / 2.0 - 170.0).max(10.0));
+                    Frame::default().fill(SURFACE).corner_radius(14.0).inner_margin(Margin::same(24)).show(ui, |ui| {
+                        ui.set_max_width(420.0);
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            modal_title(ui, VERACRYPT_TITLE);
+                            recheck = veracrypt_guide(ui);
+                        });
+                    });
+                });
+                return;
+            }
             if !self.vc_ok {
                 Frame::default().fill(Color32::from_rgb(58, 46, 20)).corner_radius(10.0).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("VeraCrypt is required for games. Install it from veracrypt.io.").color(WARN));
-                        if ui.button("Check again").clicked() {
-                            recheck = true;
-                        }
+                        ui.label(RichText::new("Install VeraCrypt to play and add games.").color(WARN));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            veracrypt_download(ui);
+                            recheck = ui.add(link("Check again")).clicked();
+                        });
                     });
                 });
                 ui.add_space(10.0);
@@ -140,7 +199,7 @@ impl App {
             });
         });
         if recheck {
-            self.vc_ok = games::VeraCrypt::find().is_some();
+            self.recheck_veracrypt();
         }
         if add {
             self.pick_game_folder();
@@ -359,11 +418,12 @@ impl App {
             GameDialog::Scanning(_) | GameDialog::Add { .. } => "Add game",
             GameDialog::Edit { .. } => "Edit game",
             GameDialog::Delete { .. } => "Delete game",
+            GameDialog::NeedVeraCrypt => VERACRYPT_TITLE,
         };
         let delete_after = self.shared.config.lock().unwrap().delete_after_import;
         let vault_root = self.shared.vault().root;
         let vc_ok = self.vc_ok;
-        let (mut close, mut submit) = (false, false);
+        let (mut close, mut submit, mut recheck) = (false, false, false);
         modal(ctx, "game_dialog", 440.0, |ui| {
                 modal_title(ui, title);
                 match dialog {
@@ -458,11 +518,12 @@ impl App {
                         ui.label(format!("Delete \"{name}\"?"));
                         ui.label(RichText::new("Its container is deleted, including saves stored in it.").color(MUTED));
                     }
+                    GameDialog::NeedVeraCrypt => recheck = veracrypt_guide(ui),
                 }
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let ok = match dialog {
-                        GameDialog::Scanning(_) => None,
+                        GameDialog::Scanning(_) | GameDialog::NeedVeraCrypt => None,
                         GameDialog::Add { .. } if !vc_ok => None,
                         GameDialog::Add { .. } => Some(primary("Add")),
                         GameDialog::Edit { .. } => Some(primary("Save")),
@@ -480,6 +541,9 @@ impl App {
             });
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             close = true;
+        }
+        if recheck {
+            return self.recheck_veracrypt();
         }
         if submit {
             let Some(sess) = self.shared.session() else { return };
@@ -546,6 +610,37 @@ fn game_chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
 }
 
 /// Card menu (⋯ and right-click).
+fn veracrypt_download(ui: &mut egui::Ui) {
+    let r = ui.add(primary("Download VeraCrypt")).on_hover_text(VERACRYPT_URL);
+    if r.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(VERACRYPT_URL));
+    }
+}
+
+/// Why and how to install it. Returns true for "Check again".
+fn veracrypt_guide(ui: &mut egui::Ui) -> bool {
+    ui.label(RichText::new("DPersonal keeps each game in its own encrypted container. VeraCrypt is the free app that creates and opens them.").color(MUTED));
+    ui.add_space(10.0);
+    let steps = [
+        "Download the Windows EXE installer from the official website.",
+        "Run it, choose Install and keep the default options.",
+        "Come back here. DPersonal finds it by itself.",
+    ];
+    for (n, step) in steps.iter().enumerate() {
+        ui.horizontal_top(|ui| {
+            ui.label(RichText::new(format!("{}.", n + 1)).color(ACCENT).strong());
+            ui.add(egui::Label::new(*step).wrap());
+        });
+    }
+    ui.add_space(14.0);
+    ui.horizontal(|ui| {
+        veracrypt_download(ui);
+        ui.add_space(6.0);
+        ui.add(link("Check again")).clicked()
+    })
+    .inner
+}
+
 fn game_menu(ui: &mut egui::Ui, g: &Game, mount: Option<games::Mount>, vc_ok: bool, all_tags: &[String], input: &mut String) -> Option<GameAct> {
     let mut act = None;
     let busy = matches!(mount.map(|m| m.state), Some(MountState::Mounting | MountState::Unmounting));

@@ -100,6 +100,8 @@ enum GameDialog {
         err: String,
     },
     Delete { id: String, name: String },
+    /// How to get it; closes by itself once it is installed.
+    NeedVeraCrypt,
 }
 
 enum GameAct {
@@ -288,6 +290,8 @@ pub struct App {
     game_dialog: Option<GameDialog>,
     game_query: String,
     vc_ok: bool,
+    /// Last look for VeraCrypt while it is missing.
+    vc_checked: Instant,
     /// Game tags (own list and filter, separate from media tags).
     game_tags: Vec<String>,
     game_filter: TagFilter,
@@ -379,6 +383,7 @@ impl App {
             game_dialog: None,
             game_query: String::new(),
             vc_ok: false,
+            vc_checked: Instant::now(),
             game_tags: Vec::new(),
             game_filter: TagFilter::new(game_match_all, true),
             game_tag_input: String::new(),

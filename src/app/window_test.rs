@@ -277,6 +277,20 @@ const SCENES: &[Scene] = &[
         a.go_home();
         a.toast("Moved 3 to Bali");
     }),
+    // Never installed on Linux, so this shows how to get VeraCrypt.
+    ("games-guide", |a, _| {
+        a.toast = None;
+        a.switch_space(true);
+        a.open_games();
+    }),
+    ("games-add", |a, _| {
+        a.start_game_scan("x".into());
+        assert!(matches!(a.game_dialog, Some(GameDialog::NeedVeraCrypt)), "guides before the form");
+    }),
+    ("games-banner", |a, _| {
+        a.game_dialog = None;
+        a.games.push(serde_json::from_value(serde_json::json!({"id": "g", "name": "Hollow Knight", "exe": "hk.exe", "size": 9u64 << 30, "content": 7u64 << 30, "added": 1})).unwrap());
+    }),
     // Private locked: the library is still managed, and nothing mentions Private.
     ("locked-selection", |a, ctx| {
         a.lock_now(ctx, "");
