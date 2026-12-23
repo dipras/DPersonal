@@ -56,7 +56,7 @@ impl App {
         if !self.veracrypt_ready() {
             return;
         }
-        if let Some(file) = rfd::FileDialog::new().set_title("Game archive").add_filter("ZIP / RAR", crate::archive::EXTENSIONS).pick_file() {
+        if let Some(file) = rfd::FileDialog::new().set_title("Game archive").add_filter("ZIP / RAR / 7z", crate::archive::EXTENSIONS).pick_file() {
             self.start_game_scan(file);
         }
     }
@@ -107,13 +107,13 @@ impl App {
                                 add = true;
                                 ui.close_menu();
                             }
-                            if ui.button("From ZIP / RAR…").clicked() {
+                            if ui.button("From ZIP / RAR / 7z…").clicked() {
                                 add_archive = true;
                                 ui.close_menu();
                             }
                         })
                         .response
-                        .on_hover_text("Or drop a game folder, ZIP or RAR here");
+                        .on_hover_text("Or drop a game folder, ZIP, RAR or 7z here");
                     });
                     let find = self.find_pressed(ui.ctx());
                     fold_field(ui, "search_games", Ico::Search, "Search (Ctrl+F)", &mut self.game_query, "Search", 220.0, find);

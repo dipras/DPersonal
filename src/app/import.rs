@@ -34,7 +34,7 @@ impl App {
             .add_filter("Media, subtitles and archives", &all)
             .add_filter("Media", crate::media::EXTENSIONS)
             .add_filter("Subtitles", crate::subs::EXTENSIONS)
-            .add_filter("ZIP / RAR", crate::archive::EXTENSIONS);
+            .add_filter("ZIP / RAR / 7z", crate::archive::EXTENSIONS);
         if let Some(files) = picker.pick_files() {
             self.start_import(files);
         }
@@ -98,7 +98,7 @@ impl App {
             if games {
                 match dropped.into_iter().find(|p| p.is_dir() || crate::archive::format(p).is_some()) {
                     Some(p) => self.start_game_scan(p),
-                    None => self.toast("Drop a game folder, ZIP or RAR."),
+                    None => self.toast("Drop a game folder, ZIP, RAR or 7z."),
                 }
             } else {
                 self.start_import(dropped);
@@ -106,7 +106,7 @@ impl App {
         }
         if self.viewer.is_none() && ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let (title, hint) = if games {
-                ("Drop to add a game".to_string(), "A game folder, ZIP or RAR".to_string())
+                ("Drop to add a game".to_string(), "A game folder, ZIP, RAR or 7z".to_string())
             } else {
                 ("Drop to import".to_string(), String::new())
             };
@@ -119,7 +119,7 @@ impl App {
             painter.rect_filled(screen, 0.0, Color32::from_black_alpha(190));
             painter.rect_stroke(screen.shrink(18.0), 14.0, Stroke::new(2.0_f32, ACCENT), egui::StrokeKind::Inside);
             painter.text(screen.center() - vec2(0.0, 16.0), Align2::CENTER_CENTER, title, FontId::proportional(26.0), Color32::WHITE);
-            let hint = if games { hint } else { format!("Files → {target}   ·   Folders, ZIP, RAR → albums") };
+            let hint = if games { hint } else { format!("Files → {target}   ·   Folders, ZIP, RAR, 7z → albums") };
             painter.text(screen.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, hint, FontId::proportional(14.0), MUTED);
         }
     }

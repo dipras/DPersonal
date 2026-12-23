@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Result};
+use zeroize::Zeroizing;
 
 use crate::archive;
 use crate::crypto;
@@ -164,7 +165,7 @@ pub fn run(st: Arc<Shared>, paths: Vec<PathBuf>, target: Option<String>) {
     match st.session() {
         Some(sess) => {
             let delete = st.config.lock().unwrap().delete_after_import;
-            import_all(&st, &sess, &paths, target, delete, &mut p, &|p| publish(&st, p))
+            import_all(&st, &sess, &paths, target, delete, true, &mut p, &|p| publish(&st, p))
         }
         None => p.errors.push("Vault is locked".into()),
     }
@@ -178,7 +179,7 @@ pub fn run(st: Arc<Shared>, paths: Vec<PathBuf>, target: Option<String>) {
 /// One unit of work: a loose media file, or an archive (all its media go to one album).
 enum Unit {
     File(PathBuf, Dest, u64),
-    Archive(PathBuf, Vec<archive::Entry>),
+    Archive(PathBuf, Vec<archive::Entry>, Option<Zeroizing<String>>),
     Sub(PathBuf, Dest, u64),
 }
 
@@ -212,6 +213,7 @@ pub(crate) fn import_all(
     paths: &[PathBuf],
     target: Option<String>,
     delete: bool,
+    ask_passwords: bool,
     p: &mut Progress,
     out: &dyn Fn(&Progress),
 ) {
@@ -220,10 +222,26 @@ pub(crate) fn import_all(
     let mut units: Vec<Unit> =
         plan(paths, target).into_iter().map(|(f, d)| { let s = fs::metadata(&f).map(|m| m.len()).unwrap_or(0); Unit::File(f, d, s) }).collect();
     for a in archive::find(paths) {
-        match archive::list(&a) {
-            Ok(entries) if entries.is_empty() => p.errors.push(format!("{}: no media inside", file_name(&a))),
-            Ok(entries) => units.push(Unit::Archive(a, entries)),
-            Err(e) => p.errors.push(format!("{}: {e:#}", file_name(&a))),
+        let mut password: Option<Zeroizing<String>> = None;
+        loop {
+            match archive::list(&a, password.as_deref().map(String::as_str)) {
+                Ok(entries) if entries.is_empty() => p.errors.push(format!("{}: no media inside", file_name(&a))),
+                Ok(entries) => units.push(Unit::Archive(a, entries, password)),
+                Err(e) => match archive::password_error(&e) {
+                    // The window asks; None = skipped (or nobody to ask, e.g. an upload from a phone).
+                    Some(pe) if ask_passwords => match st.ask_password(&file_name(&a), pe.wrong) {
+                        Some(pw) => {
+                            password = Some(Zeroizing::new(pw));
+                            continue;
+                        }
+                        None => p.errors.push(format!("{}: skipped, no password", file_name(&a))),
+                    },
+                    Some(pe) if pe.wrong => p.errors.push(format!("{}: wrong password", file_name(&a))),
+                    Some(_) => p.errors.push(format!("{}: password-protected. Import it on the computer to enter the password.", file_name(&a))),
+                    None => p.errors.push(format!("{}: {e:#}", file_name(&a))),
+                },
+            }
+            break;
         }
     }
     // Last, when their videos are in.
@@ -237,7 +255,7 @@ pub(crate) fn import_all(
                 p.total += 1;
                 p.bytes_total += size;
             }
-            Unit::Archive(_, entries) => {
+            Unit::Archive(_, entries, _) => {
                 p.total += entries.len();
                 p.bytes_total += entries.iter().map(|e| e.size).sum::<u64>();
             }
@@ -281,14 +299,14 @@ pub(crate) fn import_all(
                     }
                 }
             }
-            Unit::Archive(path, entries) => {
+            Unit::Archive(path, entries, password) => {
                 let arc_name = file_name(&path);
                 let dest = Dest::Named(archive::album_name(&path));
                 let modified = mtime(&path);
                 let mut failed = 0usize;
                 // Subtitles wait until their videos are in.
                 let mut waiting: Vec<(String, Result<Vec<u8>>)> = Vec::new();
-                let res = archive::for_each(&path, &entries, &tmp_dir, |e, reader| {
+                let res = archive::for_each(&path, &entries, &tmp_dir, password.as_deref().map(String::as_str), |e, reader| {
                     if !st.is_current(sess) {
                         failed += 1;
                         return;

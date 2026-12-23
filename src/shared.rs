@@ -5,7 +5,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Result};
@@ -379,6 +379,17 @@ impl Session {
     }
 }
 
+/// Question and answer between an importing thread and the window.
+#[derive(Default)]
+pub struct PasswordAsk {
+    /// Archive being asked about (file name). None: nobody is asking.
+    pub archive: Option<String>,
+    /// The last password didn't work.
+    pub wrong: bool,
+    /// Set by the window: Some(Some(pw)) = password, Some(None) = skip this archive.
+    pub answer: Option<Option<String>>,
+}
+
 pub struct Shared {
     pub config: Mutex<Config>,
     pub config_path: PathBuf,
@@ -391,6 +402,9 @@ pub struct Shared {
     /// The desktop window passed the public login.
     pub importing: AtomicBool,
     pub progress: Mutex<Option<Progress>>,
+    /// An import is waiting for the password of an archive; the window answers.
+    pub password_ask: Mutex<PasswordAsk>,
+    password_cv: Condvar,
     /// Bumped on every index change; the UI reloads when it differs.
     pub index_version: AtomicU64,
     /// Mounted game containers by game id.
@@ -419,6 +433,8 @@ impl Shared {
             desktop_private: AtomicBool::new(false),
             importing: AtomicBool::new(false),
             progress: Mutex::new(None),
+            password_ask: Mutex::new(PasswordAsk::default()),
+            password_cv: Condvar::new(),
             index_version: AtomicU64::new(0),
             mounts: Mutex::new(HashMap::new()),
             game_msgs: Mutex::new(Vec::new()),
@@ -449,6 +465,31 @@ impl Shared {
         if let Some(c) = self.ctx.lock().unwrap().as_ref() {
             c.request_repaint();
         }
+    }
+
+    /// Ask the user for an archive's password. Blocks until they answer; None = skip the archive
+    /// (also when there is no window to ask in).
+    pub fn ask_password(&self, archive: &str, wrong: bool) -> Option<String> {
+        let mut g = self.password_ask.lock().unwrap();
+        *g = PasswordAsk { archive: Some(archive.to_string()), wrong, answer: None };
+        self.notify();
+        loop {
+            if let Some(a) = g.answer.take() {
+                *g = PasswordAsk::default();
+                return a;
+            }
+            if !self.window_open.load(Ordering::SeqCst) || self.quit.load(Ordering::SeqCst) {
+                *g = PasswordAsk::default();
+                return None;
+            }
+            g = self.password_cv.wait_timeout(g, Duration::from_millis(250)).unwrap().0;
+        }
+    }
+
+    /// The window's answer to `ask_password`.
+    pub fn answer_password(&self, answer: Option<String>) {
+        self.password_ask.lock().unwrap().answer = Some(answer);
+        self.password_cv.notify_all();
     }
 
     /// Bring the open window to the front.

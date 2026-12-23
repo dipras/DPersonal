@@ -52,7 +52,7 @@ export function UploadButton({ album, onAlbumCreated }: { album: string | null; 
         <div className="fab-menu" role="menu">
           <button role="menuitem" onClick={() => { setMenu(false); input.current?.click(); }}>
             Upload media
-            <small>{album ? 'Into this album' : 'Into Unsorted'} · ZIP/RAR become albums</small>
+            <small>{album ? 'Into this album' : 'Into Unsorted'} · ZIP/RAR/7z become albums</small>
           </button>
           <button role="menuitem" onClick={newAlbum}>New album</button>
         </div>

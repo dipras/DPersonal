@@ -329,7 +329,7 @@ fn run_import(st: &Arc<Shared>, sess: &Arc<Session>, up: &Arc<Mutex<Upload>>) ->
             Ok(())
         }
         What::Archive => {
-            // ZIP/RAR need a seekable file: decrypt into <vault>/.tmp/<rand>/<name>, import, delete.
+            // ZIP/RAR/7z need a seekable file: decrypt into <vault>/.tmp/<rand>/<name>, import, delete.
             let tmp = sess.vault.root.join(".tmp").join(crypto::random_id());
             fs::create_dir_all(&tmp)?;
             let path = tmp.join(&name);
@@ -341,7 +341,7 @@ fn run_import(st: &Arc<Shared>, sess: &Arc<Session>, up: &Arc<Mutex<Upload>>) ->
                 drop(out);
                 let mut p = Progress::default();
                 let up2 = up.clone();
-                importer::import_all(st, sess, &[path.clone()], None, true, &mut p, &|p| {
+                importer::import_all(st, sess, &[path.clone()], None, true, false, &mut p, &|p| {
                     let frac = if p.bytes_total == 0 {
                         0.0
                     } else {

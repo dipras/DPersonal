@@ -72,7 +72,7 @@ impl App {
         egui::CentralPanel::default().frame(body_frame()).show(ctx, |ui| {
             ui.set_opacity(self.page_fade(ctx));
             if self.cards.is_empty() && !self.filter_active() {
-                return self.empty_state(ui, "No albums yet", "Add files, import a folder or a ZIP/RAR, or drop them here.");
+                return self.empty_state(ui, "No albums yet", "Add files, import a folder or a ZIP/RAR/7z, or drop them here.");
             }
             let (cols, w, cover_h, h) = card_metrics(ui.available_width());
 

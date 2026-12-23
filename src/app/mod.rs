@@ -332,6 +332,8 @@ pub struct App {
     dialog: Option<Dialog>,
     settings: Option<SettingsForm>,
     toast: Option<(String, Instant)>,
+    /// Password being typed for an archive the importer asked about.
+    archive_pw: String,
 }
 
 impl App {
@@ -412,6 +414,7 @@ impl App {
             dialog: None,
             settings: None,
             toast: None,
+            archive_pw: String::new(),
         };
         if app.screen == Screen::Gallery {
             app.enter_gallery();

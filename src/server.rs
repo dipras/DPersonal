@@ -1011,7 +1011,7 @@ async fn upload_create(State(web): State<Arc<Web>>, headers: HeaderMap, Json(req
                 _ => "bad_request",
             };
             let text = match code {
-                "bad_type" => "Not a photo, video, ZIP or RAR".to_string(),
+                "bad_type" => "Not a photo, video, ZIP, RAR or 7z".to_string(),
                 "no_space" => "Not enough space on the laptop".to_string(),
                 _ => msg.trim_start_matches("bad_request: ").to_string(),
             };

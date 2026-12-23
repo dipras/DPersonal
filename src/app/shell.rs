@@ -48,7 +48,7 @@ impl App {
             ui.add_enabled_ui(!importing, |ui| {
                 egui::menu::menu_custom_button(ui, primary("+  Add"), |ui| {
                     ui.set_min_width(170.0);
-                    if ui.button("Files…").on_hover_text("Media, subtitles, ZIP or RAR. Or drop them in the window.").clicked() {
+                    if ui.button("Files…").on_hover_text("Media, subtitles, ZIP, RAR or 7z. Or drop them in the window.").clicked() {
                         add = Some(Add::Files);
                         ui.close_menu();
                     }
@@ -166,8 +166,49 @@ impl App {
         }
     }
 
+    /// The importer is waiting for an archive's password: ask for it.
+    fn ui_archive_password(&mut self, ctx: &egui::Context) {
+        let (name, wrong) = {
+            let g = self.shared.password_ask.lock().unwrap();
+            match (&g.archive, g.answer.is_some()) {
+                (Some(n), false) => (n.clone(), g.wrong),
+                _ => {
+                    self.archive_pw.clear();
+                    return;
+                }
+            }
+        };
+        let mut answer: Option<Option<String>> = None;
+        modal(ctx, "archive_password", 380.0, |ui| {
+            modal_title(ui, "Password needed");
+            ui.label(RichText::new(truncate(&name, 44)).color(MUTED));
+            ui.add_space(8.0);
+            let r = password_hint(ui, &mut self.archive_pw, "Archive password");
+            r.request_focus();
+            if wrong {
+                ui.add_space(4.0);
+                ui.label(RichText::new("That password doesn't open the archive.").color(DANGER).small());
+            }
+            ui.add_space(10.0);
+            let submit = ctx.input(|i| i.key_pressed(Key::Enter));
+            ui.horizontal(|ui| {
+                if (ui.add_enabled(!self.archive_pw.is_empty(), primary("Open")).clicked() || submit) && !self.archive_pw.is_empty() {
+                    answer = Some(Some(std::mem::take(&mut self.archive_pw)));
+                }
+                if ui.button("Skip this archive").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    answer = Some(None);
+                }
+            });
+        });
+        if let Some(a) = answer {
+            self.archive_pw.clear();
+            self.shared.answer_password(a);
+        }
+    }
+
     /// One quiet line at the bottom while something is imported, exported or moved. Details on hover.
     pub(super) fn ui_progress(&mut self, ctx: &egui::Context) {
+        self.ui_archive_password(ctx);
         let current = self.shared.progress.lock().unwrap().clone();
         let shown = current.is_some();
         let p = current.unwrap_or_default();
