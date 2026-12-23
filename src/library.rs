@@ -51,6 +51,16 @@ pub fn switch(st: &Shared, root: &Path) -> Result<()> {
     res.map(|_| ())
 }
 
+/// Create an empty library at `root` (no network password yet) and switch to it.
+pub fn create_and_switch(st: &Shared, root: &Path) -> Result<()> {
+    let lib = Vault::library(root.to_path_buf());
+    if lib.exists() {
+        bail!("There's already a library in that folder.");
+    }
+    lib.create("").context("couldn't create the library")?;
+    switch(st, root)
+}
+
 /// An old standalone vault that `setup` would move.
 pub fn old_vault(st: &Shared) -> Option<PathBuf> {
     let c = st.config.lock().unwrap();
@@ -120,6 +130,21 @@ fn unhide(p: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_new_library_and_switch() {
+        let dir = std::env::temp_dir().join(format!("dpv-newlib-{}", crate::crypto::random_id()));
+        let st = Shared::for_test(&dir);
+        setup(&st, &dir.join("first"), false).unwrap();
+        let second = dir.join("second");
+        assert!(switch(&st, &second).is_err(), "no library there yet");
+        create_and_switch(&st, &second).unwrap();
+        assert_eq!(st.library().root, second);
+        assert!(st.public().is_some());
+        assert!(!st.library().has_password());
+        assert!(create_and_switch(&st, &second).is_err(), "never overwrite a library");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn setup_moves_old_vault_inside() {
