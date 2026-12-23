@@ -64,7 +64,7 @@ impl Other {
 
 impl App {
     pub(super) fn open_move(&mut self, ids: Vec<String>, album: Option<(String, String)>) {
-        if ids.is_empty() && album.is_none() || !self.can_edit() {
+        if ids.is_empty() && album.is_none() {
             return;
         }
         let current = match &self.place {
@@ -73,7 +73,12 @@ impl App {
             _ => self.items.iter().find(|i| ids.contains(&i.id)).and_then(|i| Self::album_of(&self.album_ids, i)).map(str::to_string),
         };
         // An album is already in this space.
-        let space = if self.in_private != album.is_some() { Space::Private } else { Space::Library };
+        let space = match (self.in_private, album.is_some()) {
+            (true, false) => Space::Private,
+            (false, true) if self.shared.private().is_none() => Space::Other,
+            (false, true) => Space::Private,
+            _ => Space::Library,
+        };
         self.dialog = Some(Dialog::Move(Box::new(MoveDialog {
             ids,
             album,
@@ -89,7 +94,8 @@ impl App {
 
     pub(super) fn ui_move(&mut self, ctx: &egui::Context) {
         let Some(Dialog::Move(mut d)) = self.dialog.take() else { return };
-        if self.shared.private().is_none() {
+        let locked = self.shared.private().is_none();
+        if locked && (self.in_private || d.space == Space::Private) {
             return; // locked meanwhile
         }
         if let Some(o) = &mut d.other {
@@ -135,6 +141,7 @@ impl App {
             let spaces: Vec<(Space, String)> = [(Space::Library, "Library"), (Space::Private, "Private"), (Space::Other, "Another vault")]
                 .into_iter()
                 .filter(|(s, _)| d.album.is_none() || *s != here)
+                .filter(|(s, _)| !locked || *s != Space::Private) // stays hidden
                 .map(|(s, n)| (s, n.to_string()))
                 .collect();
             if let Some(s) = segmented(ui, d.space, &spaces) {
@@ -216,7 +223,7 @@ impl App {
                     }
                 }
             } else {
-                if o.found.library.is_some() && o.task.is_none() {
+                if o.found.library.is_some() && o.task.is_none() && self.shared.private().is_some() {
                     let opts = [(false, "Library".to_string()), (true, "Private".to_string())];
                     if let Some(p) = ui.push_id("other", |ui| segmented(ui, o.private, &opts)).inner {
                         o.private = p;

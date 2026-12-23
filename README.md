@@ -41,13 +41,13 @@ Not on Linux: the Games tab (games already in a vault stay untouched), and drag 
 ```
 
 1. First start: create the library (pick a folder). An existing standalone vault can be moved into it.
-2. After that DPersonal opens straight into the library, read-only. No password on this PC.
+2. After that DPersonal opens straight into the library. On this PC it is managed without a password (add, edit, move, delete).
 3. Click the **DPersonal** title 5 times (within 3 s) → enter the **Master password**. The first time this sets it and creates the private vault.
-4. With private unlocked: tabs **Library | Private | Games**, editing in both, Settings. **Lock** (padlock) closes private; auto-lock does too.
+4. With private unlocked: tabs **Library | Private | Games**, and moving media between them. **Lock** (padlock) closes private; auto-lock does too.
 
 **+ Add → Files…** (into the open album), **+ Add → Folder…**, or drag & drop. A folder becomes an album; its subfolders become albums. A ZIP or RAR becomes one album named after the archive (multi-part RAR: pick `.part1.rar`). Encrypted archives are not supported.
 
-**Move** (private unlocked): **Move to…** in the viewer (**⋯**) and for selected media, or **⋯ → Move album to…** for a whole album with its tags and cover. Pick an album in the same place, in **Library** / **Private**, or in **Another vault**: a DPersonal library in another folder or on another disk, or its private vault (with its own master password). If there is none yet, it can be created there. Subtitles and the watching position go along. Each file is verified in its new place before the original is deleted. Moving out of Private into a library asks first: it is no longer encrypted there. On an SSD, traces of a file that was in the Library can remain on the disk after it moves to Private.
+**Move**: **Move to…** in the viewer (**⋯**) and for selected media, or **⋯ → Move album to…** for a whole album with its tags and cover. Pick an album in the same place, in **Library** / **Private** (while private is unlocked), or in **Another vault**: a DPersonal library in another folder or on another disk, or its private vault (with its own master password). If there is none yet, it can be created there. Subtitles and the watching position go along. Each file is verified in its new place before the original is deleted. Moving out of Private into a library asks first: it is no longer encrypted there. On an SSD, traces of a file that was in the Library can remain on the disk after it moves to Private.
 
 To open the other library: Settings → Library → **Change**. This locks private; phones log in with that library's network password.
 

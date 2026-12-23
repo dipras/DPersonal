@@ -66,10 +66,6 @@ impl App {
             close = true;
         }
 
-        if submit && !self.can_edit() {
-            self.dialog = None;
-            return;
-        }
         if submit && matches!(self.dialog, Some(Dialog::Publish { .. })) {
             if let Some(Dialog::Publish { moving, .. }) = self.dialog.take() {
                 self.start_transfer(ctx, moving);

@@ -31,9 +31,6 @@ impl App {
                             export = true;
                             ui.close_menu();
                         }
-                        if self.shared.private().is_none() {
-                            return;
-                        }
                         if ui.button("Move album to…").clicked() {
                             transfer = true;
                             ui.close_menu();
@@ -67,12 +64,7 @@ impl App {
                     ui.add_space(8.0);
                 }
 
-                if let Some(a) = album.as_ref().filter(|_| self.shared.private().is_none()) {
-                    for t in &a.tags {
-                        ui.label(RichText::new(format!("#{t}")).color(MUTED));
-                    }
-                }
-                if let Some(a) = album.as_ref().filter(|_| self.shared.private().is_some()) {
+                if let Some(a) = &album {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let mut tags = a.tags.clone();
                     let mut changed = false;

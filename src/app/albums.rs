@@ -252,7 +252,7 @@ impl App {
                     if ui.button("Export…").on_hover_text("Save copies as normal files").clicked() {
                         out = Some(SelAction::Export);
                     }
-                    if self.shared.private().is_some() && ui.button("Move to…").clicked() {
+                    if ui.button("Move to…").clicked() {
                         out = Some(SelAction::Move);
                     }
                     if taggable {

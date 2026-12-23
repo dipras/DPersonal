@@ -50,6 +50,9 @@ impl eframe::App for Harness {
                         let id = self.app.items[self.app.unfinished[0]].id.clone();
                         self.app.open_unfinished(&id);
                     } else {
+                        // Nothing private here: the library is managed without a master password.
+                        self.app.tag_current(ctx, &["mine".into()], &[]);
+                        assert_eq!(self.app.items[0].tags, ["mine"]);
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     self.next();
@@ -269,6 +272,21 @@ const SCENES: &[Scene] = &[
         a.settings = None;
         a.go_home();
         a.toast("Moved 3 to Bali");
+    }),
+    // Private locked: the library is still managed, and nothing mentions Private.
+    ("locked-selection", |a, ctx| {
+        a.lock_now(ctx, "");
+        a.toast = None;
+        let id = a.albums.iter().find(|x| x.name == "Bali").map(|x| x.id.clone());
+        a.open_album(id);
+        a.selected = a.view.iter().take(2).map(|&i| a.items[i].id.clone()).collect();
+    }),
+    ("locked-move", |a, _| a.open_move(a.selected.iter().cloned().collect(), None)),
+    ("locked-delete", |a, _| {
+        a.dialog = None;
+        let n = a.items.len();
+        a.apply_selection(SelAction::Delete);
+        assert_eq!(a.items.len(), n - 2, "deleting in the library needs no password");
     }),
 ];
 

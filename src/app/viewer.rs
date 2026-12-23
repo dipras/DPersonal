@@ -224,6 +224,8 @@ impl App {
         }
         if self.op(|s| s.delete_items(&[id])) {
             self.after_removed_from_view(ctx, pos);
+        } else {
+            self.load_current(); // still there
         }
     }
 
@@ -253,7 +255,7 @@ impl App {
     }
 
     /// Subtitle menu: off, the tracks, add a file. Also returns whether it is open.
-    fn ui_subs_menu(p: &Player, can_edit: bool, ui: &mut egui::Ui) -> (Option<Action>, bool) {
+    fn ui_subs_menu(p: &Player, ui: &mut egui::Ui) -> (Option<Action>, bool) {
         let mut action = None;
         let menu = ui.menu_button("CC", |ui| {
             ui.set_min_width(220.0);
@@ -269,7 +271,7 @@ impl App {
                             p.select_sub(Some(t.id));
                             ui.close_menu();
                         }
-                        if let Some(f) = t.file.as_ref().filter(|_| can_edit) {
+                        if let Some(f) = &t.file {
                             if ui.add(egui::Button::new(RichText::new(icon::CLOSE).color(MUTED)).frame(false)).on_hover_text("Remove from this video").clicked() {
                                 action = Some(Action::RemoveSub(t.id, f.clone()));
                                 ui.close_menu();
@@ -278,12 +280,10 @@ impl App {
                     });
                 }
             });
-            if can_edit {
-                ui.separator();
-                if ui.add(egui::Button::new("Add subtitle file…").frame(false)).clicked() {
-                    action = Some(Action::AddSub);
-                    ui.close_menu();
-                }
+            ui.separator();
+            if ui.add(egui::Button::new("Add subtitle file…").frame(false)).clicked() {
+                action = Some(Action::AddSub);
+                ui.close_menu();
             }
         });
         menu.response.on_hover_text("Subtitles (J)");
@@ -325,9 +325,6 @@ impl App {
                             if ui.button("Save as…").on_hover_text("Save a copy as a normal file (Ctrl+S)").clicked() {
                                 action = Some(Action::SaveAs);
                                 ui.close_menu();
-                            }
-                            if self.shared.private().is_none() {
-                                return;
                             }
                             if item_album.is_some() && ui.button("Set as cover").clicked() {
                                 action = Some(Action::SetCover);
@@ -526,7 +523,6 @@ impl App {
     pub(super) fn ui_video_controls(&mut self, ui: &mut egui::Ui) -> (Option<Action>, bool) {
         let Some(p) = &self.player else { return (None, false) };
         let st = self.video;
-        let can_edit = self.shared.private().is_some();
         let mut action = None;
         let mut subs_open = false;
         ui.horizontal(|ui| {
@@ -557,7 +553,7 @@ impl App {
                 if icon_button(ui, vi, "Mute (M)").clicked() {
                     p.toggle_mute();
                 }
-                let (a, open) = Self::ui_subs_menu(p, can_edit, ui);
+                let (a, open) = Self::ui_subs_menu(p, ui);
                 action = a.or(action.take());
                 subs_open = open;
                 ui.add_space(6.0);

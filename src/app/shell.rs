@@ -56,7 +56,7 @@ impl App {
                         add = Some(Add::Folder);
                         ui.close_menu();
                     }
-                    if owner && home && ui.button("New album…").clicked() {
+                    if home && ui.button("New album…").clicked() {
                         add = Some(Add::Album);
                         ui.close_menu();
                     }

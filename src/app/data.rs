@@ -258,10 +258,8 @@ impl App {
     // ------------------------------------------------------------ album operations
 
     /// Run a session operation; on success reload, on failure show a toast.
+    /// The library needs no password on this PC, only over the network.
     pub(super) fn op(&mut self, f: impl FnOnce(&Session) -> anyhow::Result<()>) -> bool {
-        if !self.can_edit() {
-            return false;
-        }
         let Some(sess) = self.shared.session() else { return false };
         match f(&sess) {
             Ok(()) => {
@@ -314,9 +312,6 @@ impl App {
     }
 
     pub(super) fn move_items(&mut self, ctx: &egui::Context, ids: Vec<String>, target: MoveTarget) {
-        if !self.can_edit() {
-            return;
-        }
         let album = match target {
             MoveTarget::To(a) => a,
             MoveTarget::New(name) => {

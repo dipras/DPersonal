@@ -213,13 +213,4 @@ impl App {
         self.index_version = u64::MAX;
         self.reload_items();
     }
-
-    /// Owner actions (edit, delete, settings) need the private vault unlocked.
-    pub(super) fn can_edit(&mut self) -> bool {
-        if self.shared.private().is_some() {
-            return true;
-        }
-        self.toast("Read-only.");
-        false
-    }
 }
