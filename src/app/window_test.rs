@@ -245,7 +245,23 @@ const SCENES: &[Scene] = &[
         a.dialog = None;
         a.open_settings();
     }),
+    ("settings-network", |a, _| {
+        a.shared.library().set_password("public-pass").unwrap();
+        {
+            let mut c = a.shared.config.lock().unwrap();
+            // Plain HTTP: the test makes no certificate in the real settings folder.
+            (c.server_enabled, c.server_https, c.server_port) = (true, false, 18443);
+        }
+        crate::server::start(&a.shared).unwrap();
+        a.open_settings();
+    }),
+    ("settings-localhost", |a, _| {
+        a.shared.config.lock().unwrap().server_bind = crate::config::Bind::Localhost;
+        crate::server::start(&a.shared).unwrap();
+    }),
     ("settings-password", |a, _| {
+        crate::server::stop();
+        a.shared.config.lock().unwrap().server_enabled = false;
         let f = a.settings.as_mut().unwrap();
         f.edit_master = true;
     }),

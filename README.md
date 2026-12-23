@@ -75,7 +75,8 @@ Needs [VeraCrypt](https://veracrypt.io). **Games → Add game ▾** → from a f
 
 1. Settings → **Network password** (for phones and friends), then turn on **Phone access**. Windows Firewall asks once: allow **Private** networks only. On Linux, open the port (8443/tcp) if you use a firewall.
 2. Scan the QR code, accept the certificate warning once, log in with the network password.
-3. Closing the window keeps the server running in the background. Opening DPersonal again shows the window; Settings → **Quit DPersonal** stops it.
+3. Own tunnel or VPN: with Phone access on, **Reachable from** picks who can connect: this PC only (`localhost`), the network (`0.0.0.0`), or the network with IPv6 (`[::]`). Turn **HTTPS** off when the tunnel adds its own, for example `tailscale serve 8443` or `cloudflared tunnel --url http://localhost:8443`, best with `localhost`. Plain HTTP on `0.0.0.0` or `[::]` is readable by others on the same network.
+4. Closing the window keeps the server running in the background. Opening DPersonal again shows the window; Settings → **Quit DPersonal** stops it.
 
 | | Library | Private |
 |---|---|---|

@@ -1,6 +1,7 @@
 //! Settings window.
 
 use super::*;
+use crate::config::Bind;
 
 impl App {
     // ------------------------------------------------------------ settings
@@ -41,10 +42,11 @@ impl App {
         let mut set_net_pw = false;
         let mut toggle_server: Option<bool> = None;
         let mut apply_port = false;
-        let (server_on, cur_port) = {
+        let (server_on, cur_port, cur_bind, cur_https) = {
             let c = self.shared.config.lock().unwrap();
-            (c.server_enabled, c.server_port)
+            (c.server_enabled, c.server_port, c.server_bind, c.server_https)
         };
+        let (mut bind, mut https) = (cur_bind, cur_https);
         let url = crate::server::url();
         let server_err = crate::server::last_error();
         let lib_path = self.shared.library().root.display().to_string();
@@ -99,23 +101,54 @@ impl App {
                             apply_port = true;
                         }
                     });
+                    row(ui, "Reachable from", |ui| {
+                        egui::ComboBox::from_id_salt("bind").selected_text(bind_label(bind)).show_ui(ui, |ui| {
+                            for b in [Bind::Localhost, Bind::Ipv4, Bind::Ipv6] {
+                                ui.selectable_value(&mut bind, b, bind_label(b));
+                            }
+                        });
+                    });
+                    row(ui, "HTTPS", |ui| {
+                        switch(ui, &mut https, "HTTPS").on_hover_text("Turn off for a tunnel or VPN that encrypts by itself");
+                    });
+                    if !https && bind != Bind::Localhost {
+                        ui.label(RichText::new("Not encrypted: others on the network can read passwords and media. Fine over Tailscale.").color(DANGER).small());
+                    }
                     if url.is_none() && !server_err.is_empty() {
                         ui.label(RichText::new(&server_err).color(DANGER));
                     }
                 }
                 if let Some(u) = &url {
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        qr(ui, u, 128.0);
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(u.as_str()).monospace());
-                            ui.label(
-                                RichText::new("Scan on the same Wi-Fi and log in with the network password. The certificate warning shows once: Advanced → Proceed.")
+                    if cur_bind == Bind::Localhost {
+                        ui.label(RichText::new(u.as_str()).monospace());
+                        ui.label(RichText::new("Only this PC can connect. Point your own tunnel at this address.").color(MUTED).small());
+                    } else {
+                        ui.horizontal(|ui| {
+                            qr(ui, u, 128.0);
+                            ui.vertical(|ui| {
+                                ui.label("Same network");
+                                ui.label(RichText::new(u.as_str()).monospace());
+                                ui.label(
+                                    RichText::new(if cur_https {
+                                        "Scan on the same Wi-Fi and log in with the network password. The certificate warning shows once: Advanced → Proceed."
+                                    } else {
+                                        "Scan on the same Wi-Fi and log in with the network password."
+                                    })
                                     .color(MUTED)
                                     .small(),
-                            );
+                                );
+                            });
                         });
-                    });
+                        ui.add_space(6.0);
+                        ui.label("From anywhere else");
+                        if let Some(t) = crate::server::tailscale_url() {
+                            ui.label(RichText::new(t).monospace());
+                            ui.label(RichText::new("On devices in your Tailscale network.").color(MUTED).small());
+                        } else {
+                            ui.label(RichText::new(format!("Use Tailscale or your own tunnel to port {cur_port}.")).color(MUTED).small());
+                        }
+                    }
                 }
                 row(ui, "Network password", |ui| {
                     let label = if form.edit_net { "Cancel" } else if form.has_net_pw { "Change" } else { "Set" };
@@ -189,6 +222,14 @@ impl App {
             if server_on {
                 let _ = crate::server::start(&self.shared);
             }
+        }
+        if (bind, https) != (cur_bind, cur_https) {
+            {
+                let mut c = self.shared.config.lock().unwrap();
+                (c.server_bind, c.server_https) = (bind, https);
+            }
+            let _ = self.shared.save_config();
+            let _ = crate::server::start(&self.shared); // the error shows below the options
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             open = false;
@@ -301,6 +342,14 @@ impl App {
         if self.shared.config.lock().unwrap().server_enabled {
             let _ = crate::server::start(&self.shared); // no network password there yet: the error shows in Settings
         }
+    }
+}
+
+fn bind_label(b: Bind) -> &'static str {
+    match b {
+        Bind::Localhost => "This PC only (localhost)",
+        Bind::Ipv4 => "Network (0.0.0.0)",
+        Bind::Ipv6 => "Network + IPv6 ([::])",
     }
 }
 

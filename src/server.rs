@@ -1,15 +1,15 @@
-//! Phone access: HTTPS server on the LAN (self-signed cert), JSON API + the web app (web/dist, embedded).
+//! Phone access: HTTPS server on the LAN (self-signed cert; plain HTTP for tunnels), JSON API + the web app (web/dist, embedded).
 //!
 //! Auth: the library's network password (set in Settings; no password = server can't start) gives a
 //! `dp_session` cookie; the master password unlocks `/api/p` for that session. Failed attempts are
 //! rate limited. Private media is decrypted chunk by chunk and streamed; responses are `no-store`.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::{SocketAddr, TcpListener, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{anyhow, Result};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-use crate::config::Config;
+use crate::config::{Bind, Config};
 use crate::crypto;
 use crate::index::{normalize_tag, Index, Kind};
 use crate::upload::{self, Uploads};
@@ -37,7 +37,9 @@ struct Assets;
 // ------------------------------------------------------------------ lifecycle
 
 struct Running {
+    bind: Bind,
     port: u16,
+    https: bool,
     stop: tokio::sync::oneshot::Sender<()>,
     thread: std::thread::JoinHandle<()>,
 }
@@ -53,36 +55,103 @@ pub fn last_error() -> String {
     LAST_ERROR.lock().unwrap().clone()
 }
 
-/// `https://<lan-ip>:<port>` while running.
+/// `https://<lan-ip>:<port>` while running (`localhost` if only this computer can connect).
 pub fn url() -> Option<String> {
-    let port = RUNNING.lock().unwrap().as_ref().filter(|r| !r.thread.is_finished())?.port;
-    Some(format!("https://{}:{port}", local_ip().unwrap_or_else(|| "localhost".into())))
+    let (bind, base) = running_at()?;
+    let host = if bind == Bind::Localhost { None } else { local_ip() };
+    Some(base(&host.unwrap_or_else(|| "localhost".into())))
+}
+
+/// Same for devices in this computer's Tailscale network, if it is in one.
+pub fn tailscale_url() -> Option<String> {
+    let (bind, base) = running_at()?;
+    let ip = tailscale_ip().filter(|_| bind != Bind::Localhost)?;
+    Some(base(&ip))
+}
+
+/// What the running server listens on, and the address for a host name.
+fn running_at() -> Option<(Bind, impl Fn(&str) -> String)> {
+    let r = RUNNING.lock().unwrap();
+    let r = r.as_ref().filter(|r| !r.thread.is_finished())?;
+    let (scheme, port) = (if r.https { "https" } else { "http" }, r.port);
+    Some((r.bind, move |host: &str| format!("{scheme}://{host}:{port}")))
 }
 
 /// IP of the default network interface (no packet is sent).
 pub fn local_ip() -> Option<String> {
+    source_ip("10.254.254.254:1").map(|ip| ip.to_string())
+}
+
+/// This computer's Tailscale IP: the one used to reach Tailscale's own 100.100.100.100, if it is in their range.
+/// Some providers use that range too, but then it is the default interface's.
+fn tailscale_ip() -> Option<String> {
+    let ip = source_ip("100.100.100.100:1").filter(is_tailscale)?.to_string();
+    (Some(&ip) != local_ip().as_ref()).then_some(ip)
+}
+
+/// 100.64.0.0/10
+fn is_tailscale(ip: &Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && b & 0xc0 == 64
+}
+
+fn source_ip(to: &str) -> Option<Ipv4Addr> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("10.254.254.254:1").ok()?;
-    Some(s.local_addr().ok()?.ip().to_string())
+    s.connect(to).ok()?;
+    match s.local_addr().ok()? {
+        SocketAddr::V4(a) => Some(*a.ip()),
+        SocketAddr::V6(_) => None,
+    }
 }
 
 pub fn start(st: &Arc<Shared>) -> Result<()> {
     stop();
-    let port = st.config.lock().unwrap().server_port;
-    let res = start_inner(st, port);
+    let res = start_inner(st);
     *LAST_ERROR.lock().unwrap() = res.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default();
     res
 }
 
-fn start_inner(st: &Arc<Shared>, port: u16) -> Result<()> {
+fn listen(bind: Bind, port: u16) -> Result<TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    let addr = match bind {
+        Bind::Localhost => SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        Bind::Ipv4 => SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)),
+        Bind::Ipv6 => SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)),
+    };
+    let open = || -> std::io::Result<TcpListener> {
+        let s = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+        if addr.is_ipv6() {
+            s.set_only_v6(false)?; // Windows leaves IPv4 out by default
+        }
+        #[cfg(unix)]
+        s.set_reuse_address(true)?;
+        s.bind(&addr.into())?;
+        s.listen(1024)?;
+        s.set_nonblocking(true)?;
+        Ok(s.into())
+    };
+    open().map_err(|e| match e.kind() {
+        std::io::ErrorKind::AddrInUse => anyhow!("port {port} is in use"),
+        _ => anyhow!("can't listen on {addr}: {e}"),
+    })
+}
+
+fn start_inner(st: &Arc<Shared>) -> Result<()> {
     if !st.library().has_password() {
         anyhow::bail!("Set a network password first.");
     }
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let (cert, key) = load_or_create_cert()?;
-    let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).with_context(|| format!("port {port} is in use"))?;
-    listener.set_nonblocking(true)?;
+    let (bind, port, https) = {
+        let c = st.config.lock().unwrap();
+        (c.server_bind, c.server_port, c.server_https)
+    };
+    let tls = if https {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        Some(load_or_create_cert()?)
+    } else {
+        None
+    };
+    let listener = listen(bind, port)?;
     upload::clear_staging(&st.vault().root);
     upload::clear_staging(&st.library().root);
     let app = router(st.clone());
@@ -94,6 +163,9 @@ fn start_inner(st: &Arc<Shared>, port: u16) -> Result<()> {
         };
         rt.block_on(async move {
             let serve = async {
+                let Some((cert, key)) = tls else {
+                    return axum_server::from_tcp(listener)?.serve(app.into_make_service()).await;
+                };
                 let config = axum_server::tls_rustls::RustlsConfig::from_pem(cert, key).await?;
                 let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(config).acceptor(HttpRedirect { port });
                 axum_server::from_tcp(listener)?.acceptor(acceptor).serve(app.into_make_service()).await
@@ -105,7 +177,7 @@ fn start_inner(st: &Arc<Shared>, port: u16) -> Result<()> {
         });
         rt.shutdown_timeout(Duration::from_secs(1));
     })?;
-    *RUNNING.lock().unwrap() = Some(Running { port, stop: tx, thread });
+    *RUNNING.lock().unwrap() = Some(Running { bind, port, https, stop: tx, thread });
     Ok(())
 }
 
@@ -200,6 +272,7 @@ fn load_or_create_cert() -> Result<(Vec<u8>, Vec<u8>)> {
 
 pub struct Web {
     st: Arc<Shared>,
+    https: bool,
     /// Login token → its state. Tokens die when the public password changes (see `revoke_all`).
     sessions: Mutex<HashMap<String, Tok>>,
     fails: Mutex<VecDeque<Instant>>,
@@ -254,7 +327,8 @@ async fn mark_private(mut req: axum::extract::Request) -> axum::extract::Request
 }
 
 pub fn router(st: Arc<Shared>) -> Router {
-    let web = Arc::new(Web { st, sessions: Mutex::new(HashMap::new()), fails: Mutex::new(VecDeque::new()), uploads: Uploads::default() });
+    let https = st.config.lock().unwrap().server_https;
+    let web = Arc::new(Web { st, https, sessions: Mutex::new(HashMap::new()), fails: Mutex::new(VecDeque::new()), uploads: Uploads::default() });
     Router::new()
         .route("/api/status", get(status))
         .route("/api/login", post(login))
@@ -311,15 +385,26 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
+const COOKIE_TLS: &str = "dp_session";
+/// Its own name: a browser that still has the `Secure` one refuses to replace it over plain HTTP.
+const COOKIE_PLAIN: &str = "dp_session_http";
+
 fn set_cookie(name: &str, value: &str, max_age: Option<u64>) -> HeaderValue {
+    let secure = if name == COOKIE_TLS { " Secure;" } else { "" };
     let age = max_age.map(|a| format!("; Max-Age={a}")).unwrap_or_default();
-    HeaderValue::from_str(&format!("{name}={value}; Path=/; HttpOnly; Secure; SameSite=Strict{age}")).unwrap()
+    HeaderValue::from_str(&format!("{name}={value}; Path=/; HttpOnly;{secure} SameSite=Strict{age}")).unwrap()
 }
 
 impl Web {
+    /// The login cookie for this request. Browsers drop `Secure` cookies on plain HTTP; a tunnel that adds HTTPS says so.
+    fn cookie_name(&self, headers: &HeaderMap) -> &'static str {
+        let tunnel = || headers.get("x-forwarded-proto").is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"https"));
+        if self.https || tunnel() { COOKIE_TLS } else { COOKIE_PLAIN }
+    }
+
     fn tok(&self, headers: &HeaderMap) -> ApiResult<(String, Tok)> {
         let locked = || ApiError::new(StatusCode::UNAUTHORIZED, "locked");
-        let token = cookie(headers, "dp_session").ok_or_else(locked)?;
+        let token = cookie(headers, self.cookie_name(headers)).ok_or_else(locked)?;
         let tok = self.sessions.lock().unwrap().get(&token).cloned().ok_or_else(locked)?;
         if tok.gen != self.st.web_gen.load(std::sync::atomic::Ordering::SeqCst) {
             self.sessions.lock().unwrap().remove(&token);
@@ -408,7 +493,7 @@ struct LoginReq {
 }
 
 /// Public password → a token for the library.
-async fn login(State(web): State<Arc<Web>>, Json(req): Json<LoginReq>) -> ApiResult<Response> {
+async fn login(State(web): State<Arc<Web>>, headers: HeaderMap, Json(req): Json<LoginReq>) -> ApiResult<Response> {
     let password = Zeroizing::new(req.password);
     web.check_rate()?;
     if web.st.public().is_none() {
@@ -430,16 +515,16 @@ async fn login(State(web): State<Arc<Web>>, Json(req): Json<LoginReq>) -> ApiRes
         map.insert(token.clone(), Tok { gen, private: None });
     }
     let mut res = Json(json!({ "ok": true })).into_response();
-    res.headers_mut().insert(header::SET_COOKIE, set_cookie("dp_session", &token, None));
+    res.headers_mut().insert(header::SET_COOKIE, set_cookie(web.cookie_name(&headers), &token, None));
     Ok(no_store(res))
 }
 
 async fn logout(State(web): State<Arc<Web>>, headers: HeaderMap) -> Response {
-    if let Some(t) = cookie(&headers, "dp_session") {
+    if let Some(t) = cookie(&headers, web.cookie_name(&headers)) {
         web.sessions.lock().unwrap().remove(&t);
     }
     let mut res = Json(json!({ "ok": true })).into_response();
-    res.headers_mut().insert(header::SET_COOKIE, set_cookie("dp_session", "", Some(0)));
+    res.headers_mut().insert(header::SET_COOKIE, set_cookie(web.cookie_name(&headers), "", Some(0)));
     no_store(res)
 }
 
@@ -1033,6 +1118,49 @@ mod tests {
         st.vault().create("private-pass").unwrap();
         let app = router(st.clone());
         (dir, st, app)
+    }
+
+    #[tokio::test]
+    async fn plain_http_login() {
+        let (dir, st, _) = setup("http");
+        st.config.lock().unwrap().server_https = false;
+        let app = router(st.clone());
+        let login = |proto: Option<&'static str>| {
+            let mut b = Request::builder().method("POST").uri("/api/login").header(header::CONTENT_TYPE, "application/json");
+            if let Some(p) = proto {
+                b = b.header("x-forwarded-proto", p);
+            }
+            app.clone().oneshot(b.body(Body::from(r#"{"password":"public-pass"}"#)).unwrap())
+        };
+        // Straight over HTTP: a cookie the browser keeps.
+        let h = login(None).await.unwrap().headers().clone();
+        assert!(!h[header::SET_COOKIE].to_str().unwrap().contains("Secure"));
+        let (s, _, _) = call(&app, "GET", "/api/library", &cookie_from(&h), None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        // Through a tunnel with HTTPS.
+        let h = login(Some("https")).await.unwrap().headers().clone();
+        assert!(h[header::SET_COOKIE].to_str().unwrap().contains("; Secure;"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tailscale_range() {
+        let is = |s: &str| is_tailscale(&s.parse().unwrap());
+        assert!(is("100.64.0.1") && is("100.127.255.254"));
+        assert!(!is("100.63.0.1") && !is("100.128.0.1") && !is("192.168.1.10"));
+    }
+
+    #[test]
+    fn listens_where_asked() {
+        use std::net::TcpStream;
+        let reach = |l: &TcpListener, ip: std::net::IpAddr| TcpStream::connect((ip, l.local_addr().unwrap().port())).is_ok();
+        let l = listen(Bind::Localhost, 0).unwrap();
+        assert!(l.local_addr().unwrap().ip().is_loopback() && reach(&l, Ipv4Addr::LOCALHOST.into()));
+        assert!(listen(Bind::Ipv4, 0).unwrap().local_addr().unwrap().ip().is_unspecified());
+        // Machines without IPv6 can't.
+        if let Ok(l) = listen(Bind::Ipv6, 0) {
+            assert!(reach(&l, Ipv4Addr::LOCALHOST.into()) && reach(&l, Ipv6Addr::LOCALHOST.into()));
+        }
     }
 
     /// Logged in with the library password; returns the cookie header.

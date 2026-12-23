@@ -1,6 +1,6 @@
 # DPersonal web API (v1)
 
-Served by the desktop app over HTTPS (self-signed cert) at `https://<laptop-ip>:<port>` (default port 8443).
+Served by the desktop app over HTTPS (self-signed cert) at `https://<laptop-ip>:<port>` (default port 8443), or plain HTTP if turned off in Settings.
 The web app is served from the same origin (`/`), so all calls are same-origin `fetch` with cookies.
 
 ## Two spaces
@@ -10,7 +10,7 @@ The web app is served from the same origin (`/`), so all calls are same-origin `
   The UI never mentions it until unlocked: the hidden trigger is 5 taps on the app title within 3 s,
   which opens a plain "Master password" dialog.
 
-Auth: one HttpOnly cookie `dp_session`, set by `/api/login`. Unlocking private adds to the same cookie's session.
+Auth: one HttpOnly cookie `dp_session` (`dp_session_http` over plain HTTP), set by `/api/login`. Unlocking private adds to the same cookie's session.
 
 All JSON. Errors: non-2xx status with `{"error": "<code>", "message": "<text>"}`.
 - `locked` (401) on any call: not logged in (or the network password changed): show the login screen.

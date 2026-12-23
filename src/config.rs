@@ -18,12 +18,28 @@ pub struct Config {
     pub tag_match_all: bool,
     /// Same, for the game tag filter.
     pub game_tag_match_all: bool,
-    /// Phone access over the LAN (HTTPS). Keeps running in the background when the window is closed.
+    /// Phone access over the network. Keeps running in the background when the window is closed.
     pub server_enabled: bool,
     pub server_port: u16,
+    pub server_bind: Bind,
+    /// Off = plain HTTP, for a tunnel or VPN that does the encryption.
+    pub server_https: bool,
     /// Order of media and albums.
     pub sort_by: SortBy,
     pub sort_desc: bool,
+}
+
+/// Who can reach the server.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Bind {
+    /// 127.0.0.1: only this computer, so also a tunnel running on it.
+    Localhost,
+    /// 0.0.0.0
+    #[default]
+    Ipv4,
+    /// [::], IPv4 included.
+    Ipv6,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -72,6 +88,8 @@ impl Default for Config {
             game_tag_match_all: true,
             server_enabled: false,
             server_port: 8443,
+            server_bind: Bind::Ipv4,
+            server_https: true,
             sort_by: SortBy::Added,
             sort_desc: true,
         }
