@@ -9,6 +9,7 @@ impl App {
     pub(super) fn ui_settings(&mut self, ctx: &egui::Context) {
         let owner = self.shared.private().is_some();
         let Some(form) = &mut self.settings else { return };
+        let mut toggle_server: Option<bool> = None;
         if let Some(res) = Self::poll_task(&mut form.net_task) {
             match res {
                 Ok(()) => {
@@ -16,6 +17,9 @@ impl App {
                     form.net_ok = true;
                     form.edit_net = false;
                     form.has_net_pw = true;
+                    if std::mem::take(&mut form.enable_net) {
+                        toggle_server = Some(true);
+                    }
                 }
                 Err(e) => {
                     form.net_msg = e;
@@ -40,11 +44,10 @@ impl App {
         let mut save = false;
         let mut change_pw = false;
         let mut set_net_pw = false;
-        let mut toggle_server: Option<bool> = None;
         let mut apply_port = false;
         let (server_on, cur_port, cur_bind, cur_https) = {
             let c = self.shared.config.lock().unwrap();
-            (c.server_enabled, c.server_port, c.server_bind, c.server_https)
+            (c.server_enabled && form.has_net_pw, c.server_port, c.server_bind, c.server_https)
         };
         let (mut bind, mut https) = (cur_bind, cur_https);
         let url = crate::server::url();
@@ -83,17 +86,22 @@ impl App {
                 });
 
                 gap(ui);
-                let mut on = server_on;
+                let mut on = server_on || form.enable_net;
                 row(ui, "Phone access", |ui| {
-                    ui.add_enabled_ui(form.has_net_pw || server_on, |ui| {
-                        if switch(ui, &mut on, "Phone access").changed() {
+                    if switch(ui, &mut on, "Phone access").changed() {
+                        if form.has_net_pw || !on {
                             toggle_server = Some(on);
                         }
-                    });
+                        if !form.has_net_pw {
+                            // Needs a password: ask for it here, then start.
+                            form.enable_net = on;
+                            form.edit_net = on;
+                            form.focus_net = on;
+                            form.edit_master = false;
+                            form.net_msg.clear();
+                        }
+                    }
                 });
-                if !form.has_net_pw {
-                    ui.label(RichText::new("Set a network password first.").color(MUTED).small());
-                }
                 if server_on {
                     row(ui, "Port", |ui| {
                         ui.add(egui::DragValue::new(&mut form.port).range(1024..=65535));
@@ -154,6 +162,10 @@ impl App {
                     let label = if form.edit_net { "Cancel" } else if form.has_net_pw { "Change" } else { "Set" };
                     if ui.add(link(label)).clicked() {
                         form.edit_net = !form.edit_net;
+                        form.focus_net = form.edit_net;
+                        if std::mem::take(&mut form.enable_net) {
+                            toggle_server = Some(false); // cancelled
+                        }
                         form.edit_master = false;
                         form.net_msg.clear();
                         form.net1.zeroize();
@@ -164,9 +176,15 @@ impl App {
                     ui.scope(|ui| {
                         ui.set_opacity(appear(ctx, "edit_net", 0.2));
                         ui.label(RichText::new("For phones and friends. Opening DPersonal on this PC needs none.").color(MUTED).small());
-                        password_hint(ui, &mut form.net1, "New network password");
-                        password_hint(ui, &mut form.net2, "Confirm");
-                        set_net_pw = wide_button(ui, None, "Save network password", form.net_task.is_some()).clicked();
+                        let r = password_hint(ui, &mut form.net1, "New network password");
+                        if std::mem::take(&mut form.focus_net) {
+                            r.request_focus();
+                        }
+                        let r = password_hint(ui, &mut form.net2, "Confirm");
+                        let busy = form.net_task.is_some();
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        let label = if form.enable_net { "Save and turn on" } else { "Save network password" };
+                        set_net_pw = (wide_button(ui, None, label, busy).clicked() || enter) && !busy;
                     });
                 }
                 status_line(ui, false, &form.net_msg, form.net_ok);
@@ -247,30 +265,9 @@ impl App {
             }
         }
         if set_net_pw {
-            if form.net1 != form.net2 {
-                form.net_msg = "Passwords don't match.".into();
-                form.net_ok = false;
-            } else if form.net1.chars().count() < 6 {
-                form.net_msg = "Min. 6 characters.".into();
-                form.net_ok = false;
-            } else {
-                let mut new = std::mem::take(&mut form.net1);
-                form.net2.zeroize();
-                let st = self.shared.clone();
-                let (tx, rx) = mpsc::channel();
-                form.net_task = Some(rx);
-                form.net_msg.clear();
-                std::thread::spawn(move || {
-                    let res = st.library().set_password(&new);
-                    if res.is_ok() {
-                        crate::server::revoke_all(&st); // phones log in again
-                    }
-                    new.zeroize();
-                    let _ = tx.send(res.map_err(|e| format!("{e:#}")));
-                    st.notify();
-                });
-            }
+            self.save_net_password();
         }
+        let Some(form) = &mut self.settings else { return };
         if change_pw && owner {
             if form.new1 != form.new2 {
                 form.msg = "Passwords don't match.".into();
@@ -318,6 +315,33 @@ impl App {
 }
 
 impl App {
+    pub(super) fn save_net_password(&mut self) {
+        let Some(form) = &mut self.settings else { return };
+        if form.net1 != form.net2 {
+            form.net_msg = "Passwords don't match.".into();
+            form.net_ok = false;
+        } else if form.net1.chars().count() < 6 {
+            form.net_msg = "Min. 6 characters.".into();
+            form.net_ok = false;
+        } else {
+            let mut new = std::mem::take(&mut form.net1);
+            form.net2.zeroize();
+            let st = self.shared.clone();
+            let (tx, rx) = mpsc::channel();
+            form.net_task = Some(rx);
+            form.net_msg.clear();
+            std::thread::spawn(move || {
+                let res = st.library().set_password(&new);
+                if res.is_ok() {
+                    crate::server::revoke_all(&st); // phones log in again
+                }
+                new.zeroize();
+                let _ = tx.send(res.map_err(|e| format!("{e:#}")));
+                st.notify();
+            });
+        }
+    }
+
     fn change_library(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
         let res = crate::transfer::find(&self.shared, dir).and_then(|f| {
             // No library there yet: offer to make one.

@@ -100,13 +100,18 @@ impl App {
 
     pub(super) fn open_settings(&mut self) {
         let c = self.shared.config.lock().unwrap().clone();
+        let has_net_pw = self.shared.library().has_password();
+        // On, but this library has no password yet (it was changed): ask for one.
+        let enable_net = c.server_enabled && !has_net_pw;
         self.settings = Some(SettingsForm {
-            edit_net: false,
+            edit_net: enable_net,
+            enable_net,
+            focus_net: enable_net,
             edit_master: false,
             auto_lock: c.auto_lock_minutes,
             delete_after: c.delete_after_import,
             port: c.server_port,
-            has_net_pw: self.shared.library().has_password(),
+            has_net_pw,
             net1: String::new(),
             net2: String::new(),
             net_msg: String::new(),

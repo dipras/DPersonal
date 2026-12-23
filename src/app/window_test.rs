@@ -248,17 +248,21 @@ const SCENES: &[Scene] = &[
         a.dialog = None;
         a.open_settings();
     }),
+    // Switched on without a network password: the form opens by itself.
+    ("settings-turn-on", |_, ctx| click(ctx, pos2(694.0, 373.0))),
     ("settings-network", |a, _| {
-        a.shared.library().set_password("public-pass").unwrap();
         {
             let mut c = a.shared.config.lock().unwrap();
             // Plain HTTP: the test makes no certificate in the real settings folder.
-            (c.server_enabled, c.server_https, c.server_port) = (true, false, 18443);
+            (c.server_https, c.server_port) = (false, 18443);
         }
-        crate::server::start(&a.shared).unwrap();
-        a.open_settings();
+        let f = a.settings.as_mut().unwrap();
+        assert!(f.edit_net && f.enable_net && !crate::server::is_running(), "asks for the password first");
+        (f.net1, f.net2) = ("public-pass".into(), "public-pass".into());
+        a.save_net_password();
     }),
     ("settings-localhost", |a, _| {
+        assert!(crate::server::is_running() && a.shared.config.lock().unwrap().server_enabled, "on once the password is set");
         a.shared.config.lock().unwrap().server_bind = crate::config::Bind::Localhost;
         crate::server::start(&a.shared).unwrap();
     }),

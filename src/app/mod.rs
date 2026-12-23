@@ -220,6 +220,10 @@ struct SettingsForm {
     port: u16,
     /// The library has a network password.
     has_net_pw: bool,
+    /// Phone access was switched on without a network password: it starts once that is set.
+    enable_net: bool,
+    /// Put the cursor in the network password field.
+    focus_net: bool,
     net1: String,
     net2: String,
     net_msg: String,
