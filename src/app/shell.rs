@@ -250,12 +250,16 @@ impl App {
             return;
         }
         let t = fade_since(ctx, *at, 0.2) * ((SHOW - age) / 0.25).min(1.0);
+        // Over the controls of a video: on Windows its own window would cover the toast.
+        let video = self.viewer.as_ref().is_some_and(|v| matches!(v.content, Content::Mpv));
+        let up = if video { 9.0 } else { 64.0 };
         egui::Area::new(egui::Id::new("toast"))
-            .anchor(Align2::CENTER_BOTTOM, [0.0, -64.0 + 10.0 * (1.0 - t)])
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -up + 10.0 * (1.0 - t)])
             .order(egui::Order::Foreground)
             .interactable(false)
             .show(ctx, |ui| {
                 ui.set_opacity(t);
+                ui.set_max_width(ctx.screen_rect().width() - 40.0); // one line if it fits
                 Frame::default().fill(SURFACE3).corner_radius(16.0).inner_margin(Margin::symmetric(14, 7)).show(ui, |ui| {
                     ui.label(RichText::new(text.as_str()).size(13.5).color(Color32::WHITE));
                 });
