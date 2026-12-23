@@ -252,10 +252,10 @@ impl App {
         }
     }
 
-    /// Subtitle menu: off, the tracks, add a file.
-    fn ui_subs_menu(p: &Player, can_edit: bool, ui: &mut egui::Ui) -> Option<Action> {
+    /// Subtitle menu: off, the tracks, add a file. Also returns whether it is open.
+    fn ui_subs_menu(p: &Player, can_edit: bool, ui: &mut egui::Ui) -> (Option<Action>, bool) {
         let mut action = None;
-        ui.menu_button("CC", |ui| {
+        let menu = ui.menu_button("CC", |ui| {
             ui.set_min_width(220.0);
             let tracks = p.sub_tracks();
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -285,10 +285,9 @@ impl App {
                     ui.close_menu();
                 }
             }
-        })
-        .response
-        .on_hover_text("Subtitles (J)");
-        action
+        });
+        menu.response.on_hover_text("Subtitles (J)");
+        (action, menu.inner.is_some())
     }
 
     // ------------------------------------------------------------ viewer UI
@@ -296,6 +295,8 @@ impl App {
     pub(super) fn ui_viewer(&mut self, ctx: &egui::Context) {
         let Some(v) = &self.viewer else { return };
         let mut action: Option<Action> = None;
+        // egui's any_popup_open() doesn't know about menu buttons, so they report it themselves.
+        let mut menu_open = false;
         let armed = v.delete_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
         let item_album = Self::album_of(&self.album_ids, &v.item).map(str::to_string);
         let is_video = matches!(v.content, Content::Mpv);
@@ -319,7 +320,7 @@ impl App {
                         if icon_button(ui, icon::FULLSCREEN, "Fullscreen (F)").clicked() {
                             action = Some(Action::ToggleFullscreen);
                         }
-                        ui.menu_button(RichText::new(icon::MORE).size(16.0), |ui| {
+                        let more = ui.menu_button(RichText::new(icon::MORE).size(16.0), |ui| {
                             ui.set_min_width(180.0);
                             if ui.button("Save as…").on_hover_text("Save a copy as a normal file (Ctrl+S)").clicked() {
                                 action = Some(Action::SaveAs);
@@ -337,6 +338,7 @@ impl App {
                                 ui.close_menu();
                             }
                         });
+                        menu_open |= more.inner.is_some();
                     });
                 });
                 // Unsorted media has its own tags.
@@ -358,9 +360,9 @@ impl App {
 
         if is_video {
             egui::TopBottomPanel::bottom("video_controls").frame(bar_frame().fill(Color32::BLACK)).show_separator_line(false).show(ctx, |ui| {
-                if let Some(a) = self.ui_video_controls(ui) {
-                    action = Some(a);
-                }
+                let (a, subs_open) = self.ui_video_controls(ui);
+                action = a.or(action.take());
+                menu_open |= subs_open;
             });
         }
 
@@ -420,9 +422,9 @@ impl App {
             }
         });
         // An open menu or dialog would be hidden behind the video window.
-        let menu_open = ctx.memory(|m| m.any_popup_open()) || self.dialog.is_some();
+        let covered = menu_open || ctx.memory(|m| m.any_popup_open()) || self.dialog.is_some();
         if let Some(p) = &mut self.player {
-            p.set_rect(if menu_open { None } else { video_rect });
+            p.set_rect(if covered { None } else { video_rect });
         }
 
         if !ctx.wants_keyboard_input() && self.dialog.is_none() && self.settings.is_none() {
@@ -520,12 +522,13 @@ impl App {
         }
     }
 
-    /// Play/pause, seek bar, time, volume, prev/next.
-    pub(super) fn ui_video_controls(&mut self, ui: &mut egui::Ui) -> Option<Action> {
-        let Some(p) = &self.player else { return None };
+    /// Play/pause, seek bar, time, volume, prev/next. Also returns whether the subtitle menu is open.
+    pub(super) fn ui_video_controls(&mut self, ui: &mut egui::Ui) -> (Option<Action>, bool) {
+        let Some(p) = &self.player else { return (None, false) };
         let st = self.video;
         let can_edit = self.shared.private().is_some();
         let mut action = None;
+        let mut subs_open = false;
         ui.horizontal(|ui| {
             if icon_button(ui, icon::PREV, "Previous (PgUp)").clicked() {
                 action = Some(Action::Step(-1));
@@ -554,9 +557,9 @@ impl App {
                 if icon_button(ui, vi, "Mute (M)").clicked() {
                     p.toggle_mute();
                 }
-                if let Some(a) = Self::ui_subs_menu(p, can_edit, ui) {
-                    action = Some(a);
-                }
+                let (a, open) = Self::ui_subs_menu(p, can_edit, ui);
+                action = a.or(action.take());
+                subs_open = open;
                 ui.add_space(6.0);
                 ui.label(RichText::new(fmt_time(st.duration)).monospace().color(MUTED));
 
@@ -576,6 +579,6 @@ impl App {
                 });
             });
         });
-        action
+        (action, subs_open)
     }
 }
