@@ -61,9 +61,10 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
 
   // Only the chosen track is in the page: browsers turn on others by themselves.
   const chosen = subs.find((s) => s.id === sub);
+  const cues = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const t = box.current?.querySelector('track');
-    if (t) t.track.mode = 'showing';
+    const v = box.current, t = v?.querySelector('track');
+    if (v && t && cues.current) return drawCues(v, t.track, cues.current);
   }, [chosen, attempt, failed]);
   const attach = useCallback((v: HTMLVideoElement | null) => { box.current = v; onVideo(v); }, [onVideo]);
 
@@ -92,11 +93,51 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
         onPause={save}
         onEnded={() => { save(); positions.delete(item.id); if (item.resume !== undefined) item.resume = null; }}
         onError={error}>
-        {chosen && <track key={chosen.id} default kind="subtitles" label={chosen.label} srcLang={chosen.lang || undefined} src={subUrl(item.id, chosen.id)} />}
+        {chosen && <track key={chosen.id} kind="subtitles" label={chosen.label} srcLang={chosen.lang || undefined} src={subUrl(item.id, chosen.id)} />}
       </video>
+      {chosen && <div className="cues" ref={cues} />}
       {waiting && <div className="reconnect">Reconnecting…</div>}
     </>
   );
+}
+
+/**
+ * Draws the subtitles on the picture. The browser puts them at the bottom of the screen instead, which in portrait
+ * is far below it. Returns the cleanup.
+ */
+function drawCues(v: HTMLVideoElement, track: TextTrack, out: HTMLElement) {
+  const draw = () => {
+    out.replaceChildren(...Array.from(track.activeCues ?? [], (c) => {
+      const line = document.createElement('div');
+      line.append((c as VTTCue).getCueAsHTML());
+      return line;
+    }));
+  };
+  const place = () => {
+    if (!v.videoWidth || !v.clientWidth) return;
+    const h = Math.min(v.clientHeight, v.clientWidth * v.videoHeight / v.videoWidth);
+    out.style.setProperty('--pic', h + 'px');
+    out.style.setProperty('--below', (v.clientHeight - h) / 2 + 'px');
+  };
+  // The iPhone's own fullscreen player only shows the browser's subtitles.
+  const native = () => { track.mode = 'showing'; };
+  const own = () => { track.mode = 'hidden'; draw(); };
+  const size = new ResizeObserver(place);
+  size.observe(v);
+  v.addEventListener('resize', place);
+  v.addEventListener('loadedmetadata', place);
+  v.addEventListener('webkitbeginfullscreen', native);
+  v.addEventListener('webkitendfullscreen', own);
+  track.addEventListener('cuechange', draw);
+  own(); place();
+  return () => {
+    size.disconnect();
+    v.removeEventListener('resize', place);
+    v.removeEventListener('loadedmetadata', place);
+    v.removeEventListener('webkitbeginfullscreen', native);
+    v.removeEventListener('webkitendfullscreen', own);
+    track.removeEventListener('cuechange', draw);
+  };
 }
 
 export function LoadFailed({ text, onRetry }: { text?: string; onRetry: () => void }) {
