@@ -34,6 +34,32 @@ pub fn jpeg_thumb(img: &DynamicImage) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Frames in a video's filmstrip, and the side of each (square, centre crop like the grid tile).
+pub const STRIP_FRAMES: usize = 6;
+const STRIP_SIDE: u32 = 200;
+
+/// The frames side by side in one JPEG (STRIP_FRAMES * STRIP_SIDE wide).
+pub fn strip_jpeg(frames: &[DynamicImage]) -> Option<Vec<u8>> {
+    use image::imageops::{self, FilterType};
+    if frames.len() != STRIP_FRAMES {
+        return None;
+    }
+    let mut out = image::RgbImage::new(STRIP_SIDE * STRIP_FRAMES as u32, STRIP_SIDE);
+    for (i, f) in frames.iter().enumerate() {
+        let (w, h) = f.dimensions();
+        let side = w.min(h);
+        if side == 0 {
+            return None;
+        }
+        let square = f.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+        let small = imageops::resize(&square.to_rgb8(), STRIP_SIDE, STRIP_SIDE, FilterType::Triangle);
+        imageops::replace(&mut out, &small, i as i64 * STRIP_SIDE as i64, 0);
+    }
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 72).encode_image(&out).ok()?;
+    Some(jpeg)
+}
+
 /// Game cover: fit within 600x800, JPEG.
 #[cfg_attr(not(windows), allow(dead_code))] // games
 pub fn cover_jpeg(bytes: &[u8]) -> Result<Vec<u8>> {

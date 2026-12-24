@@ -11,6 +11,8 @@ export interface Item {
   /** false: the phone can't play the file as it is, only converted (see /api/hls). Missing = true. */
   direct?: boolean;
   resume?: number | null;
+  /** Videos: id of the filmstrip (6 frames side by side, see /api/thumb). */
+  strip?: string | null;
   /** Size and codecs; missing until the laptop has looked at the file. */
   media?: { w: number; h: number; dur: number; vcodec: string; acodec: string; label: string } | null;
 }

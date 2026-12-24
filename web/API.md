@@ -85,12 +85,13 @@ Needs login. Items sorted newest first (`modified` desc).
 ]
 ```
 - `kind`: `"image"` or `"video"`.
-- `thumb`: thumbnail id or null (videos get one after first playback on the laptop).
+- `thumb`: thumbnail id or null (videos get one a few seconds after import, from the laptop's background pass; null until then).
 - `tags`: own tags (only Unsorted items have them; album items use the album's tags).
 - `resume`: seconds where the video was left, or null. Only sent while private is unlocked on this device.
 - `media` (only when known; older items get it a few seconds after the library opens): `w`, `h` (as shown, turned upright), `dur` (seconds, 0 for photos), `vcodec`, `acodec` (mpv names: h264, hevc, av1, aac, ac3 ...; may be empty) and `label` ("4K", "1440p", "1080p", "720p", "480p" or "SD").
 - `playable`: false when the phone can't show it at all (HEIC, TIFF, ...). A video the browser can't take as it is (AVI, WMV, ...) is `playable` once the laptop knows its length: it plays converted (see `/api/hls`).
   Show the tile with a badge and, when opened, a "Can't open on phone" message instead of the media.
+- `strip` (videos, once the laptop has made it): id of a filmstrip for `/api/thumb/{id}`. One JPEG, 6 square frames side by side (spread over the video, 1200x200). Show frame `i` with `background-size: 600% 100%; background-position: (i * 20)% 0`, e.g. while a tile is hovered or held.
 - `direct`: false when the file can't be played as it is, only converted. Photos and other videos: true.
 
 ## GET /api/thumb/{thumbId}

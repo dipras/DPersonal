@@ -178,9 +178,9 @@ impl App {
         if !ui.is_rect_visible(rect) {
             return None;
         }
-        let (id, name, kind, thumb) = {
+        let (id, name, kind, thumb, strip) = {
             let it = &self.items[self.view[pos]];
-            (it.id.clone(), it.name.clone(), it.kind, it.thumb.clone())
+            (it.id.clone(), it.name.clone(), it.kind, it.thumb.clone(), it.media.as_ref().and_then(|m| m.strip.clone()))
         };
         let selected = self.selected.contains(&id);
         let ctx = ui.ctx().clone();
@@ -198,6 +198,11 @@ impl App {
         if !drawn {
             let glyph = if kind == Kind::Video { icon::PLAY } else { icon::IMAGE };
             painter.text(pic.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(28.0), SURFACE3);
+        }
+        // Videos: the pointer scrubs through the filmstrip.
+        if let (Some(s), true) = (strip.as_deref(), resp.hovered() && sel == 0.0) {
+            let x = ui.input(|i| i.pointer.hover_pos()).map_or(0.0, |p| ((p.x - pic.left()) / pic.width()).clamp(0.0, 0.999));
+            self.draw_strip_frame(&painter, pic, r, s, (x * crate::thumbs::STRIP_FRAMES as f32) as usize);
         }
         if hover > 0.0 {
             // Name over a soft shade.

@@ -1,7 +1,8 @@
-//! Background pass: size and codecs of the photos and videos that don't have them yet.
+//! Background pass: size and codecs of the photos and videos that don't have them yet, and a
+//! thumbnail for every video without one.
 //!
 //! New photos get theirs at import; videos (and everything from before) are looked at here, a few
-//! seconds after they show up. It reads through the same decrypting path as the player, one file at a
+//! seconds after the import ends. It reads through the same decrypting path as the player, one file at a
 //! time, so it stays out of the way.
 
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ const PHOTO_LIMIT: u64 = 200 * 1024 * 1024;
 /// Written to the index every this many items, so a long first pass survives a restart.
 const SAVE_EVERY: usize = 25;
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+const NO_FRAME_RETRY: Duration = Duration::from_secs(24 * 3600);
 
 pub fn spawn(st: Arc<Shared>) {
     std::thread::spawn(move || {
@@ -38,14 +40,22 @@ pub fn spawn(st: Arc<Shared>) {
 }
 
 fn pass(st: &Arc<Shared>, sess: &Arc<Session>, prober: &mut Option<Prober>, no_mpv: &mut bool, retry: &mut HashMap<String, Instant>) {
-    let todo: Vec<(String, Kind, u64)> = sess
+    // (id, kind, size, needs its size and codecs, needs a thumbnail, needs a filmstrip)
+    let todo: Vec<(String, Kind, u64, bool, bool, bool)> = sess
         .index
         .lock()
         .unwrap()
         .items
         .iter()
-        .filter(|i| i.media.is_none() && retry.get(&i.id).is_none_or(|t| t.elapsed() > RETRY_AFTER))
-        .map(|i| (i.id.clone(), i.kind, i.size))
+        .filter_map(|i| {
+            let need_media = i.media.is_none();
+            // A video that didn't open (no usable size) is not opened again just for a picture.
+            let opens = i.kind == Kind::Video && i.media.as_ref().is_none_or(|m| m.known());
+            let need_thumb = opens && i.thumb.is_none();
+            let need_strip = opens && i.media.as_ref().is_none_or(|m| m.strip.is_none());
+            let due = retry.get(&i.id).is_none_or(|t| t.elapsed() > RETRY_AFTER);
+            ((need_media || need_thumb || need_strip) && due).then(|| (i.id.clone(), i.kind, i.size, need_media, need_thumb, need_strip))
+        })
         .collect();
     let mut found: Vec<(String, MediaInfo)> = Vec::new();
     let flush = |found: &mut Vec<(String, MediaInfo)>| {
@@ -53,7 +63,7 @@ fn pass(st: &Arc<Shared>, sess: &Arc<Session>, prober: &mut Option<Prober>, no_m
             st.bump_index();
         }
     };
-    for (id, kind, size) in todo {
+    for (id, kind, size, need_media, need_thumb, need_strip) in todo {
         if !st.is_current(sess) || st.importing.load(Ordering::SeqCst) {
             break;
         }
@@ -73,15 +83,48 @@ fn pass(st: &Arc<Shared>, sess: &Arc<Session>, prober: &mut Option<Prober>, no_m
                         }
                     }
                 }
-                match prober.as_mut().unwrap().probe(sess, &id) {
-                    Probed::Found(i) => Some(i),
+                let (probed, pics) = prober.as_mut().unwrap().probe_frame(sess, &id, need_thumb, need_strip);
+                let mut strip_id = None;
+                if need_strip {
+                    let frames: Vec<image::DynamicImage> =
+                        pics.strip.into_iter().filter_map(|(w, h, d)| image::RgbImage::from_raw(w, h, d)).map(image::DynamicImage::ImageRgb8).collect();
+                    strip_id = thumbs::strip_jpeg(&frames).and_then(|jpeg| sess.store_blob(&jpeg).ok());
+                    if strip_id.is_none() {
+                        retry.insert(id.clone(), Instant::now() + NO_FRAME_RETRY);
+                    }
+                }
+                if need_thumb {
+                    match pics.thumb.and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)).and_then(|img| thumbs::jpeg_thumb(&image::DynamicImage::ImageRgb8(img))) {
+                        Some(jpeg) => {
+                            if sess.set_thumb(&id, &jpeg).is_ok() {
+                                st.bump_index();
+                            }
+                        }
+                        // No picture (sound only, or it didn't decode): not again during this run.
+                        None => {
+                            retry.insert(id.clone(), Instant::now() + NO_FRAME_RETRY);
+                        }
+                    }
+                }
+                match probed {
+                    // Its numbers are saved below (strip and all); a video that already has them only gets the strip.
+                    Probed::Found(mut i) => {
+                        if need_media {
+                            i.strip = strip_id;
+                        } else if let Some(s) = strip_id {
+                            let _ = sess.set_strip(&id, s);
+                            st.bump_index();
+                        }
+                        Some(i)
+                    }
                     Probed::Unreadable => Some(MediaInfo::default()),
                     Probed::Skipped => None,
                 }
             }
         };
         match info {
-            Some(i) => found.push((id, i)),
+            Some(i) if need_media => found.push((id, i)),
+            Some(_) => {}
             None => {
                 retry.insert(id, Instant::now());
             }

@@ -822,6 +822,9 @@ async fn items(State(web): State<Arc<Web>>, headers: HeaderMap, Query(q): Query<
             if let Some(m) = i.media.as_ref().filter(|m| m.known()) {
                 v["media"] = json!({ "w": m.w, "h": m.h, "dur": m.dur, "vcodec": m.vcodec, "acodec": m.acodec, "label": m.label() });
             }
+            if let Some(s) = i.media.as_ref().and_then(|m| m.strip.as_ref()) {
+                v["strip"] = json!(s);
+            }
             if owner {
                 v["resume"] = json!(i.resume.map(|r| r.pos));
             }
@@ -833,8 +836,9 @@ async fn items(State(web): State<Arc<Web>>, headers: HeaderMap, Query(q): Query<
 
 async fn thumb(State(web): State<Arc<Web>>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Response> {
     let sess = web.session(&headers)?;
-    // Only thumbnails of media items.
-    if !sess.index.lock().unwrap().items.iter().any(|i| i.thumb.as_deref() == Some(id.as_str())) {
+    // Only thumbnails and filmstrips of media items.
+    let known = |i: &crate::index::Item| i.thumb.as_deref() == Some(id.as_str()) || i.media.as_ref().and_then(|m| m.strip.as_deref()) == Some(id.as_str());
+    if !sess.index.lock().unwrap().items.iter().any(known) {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found"));
     }
     let bytes = tokio::task::spawn_blocking(move || object::read_all(sess.key(), &id, &sess.vault.object_path(&id)))

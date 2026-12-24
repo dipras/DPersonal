@@ -67,6 +67,9 @@ pub struct MediaInfo {
     pub vprofile: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub acodec: String,
+    /// Videos: object id of the filmstrip (a few frames side by side) shown while hovering or holding a tile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip: Option<String>,
 }
 
 fn is_zero_u16(v: &u16) -> bool {

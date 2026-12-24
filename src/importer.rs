@@ -453,7 +453,7 @@ pub(crate) fn import_reader(
         return Ok(true);
     }
 
-    // Photo thumbnails are made now (from the vault copy); video thumbnails on first playback.
+    // Photo thumbnails are made now (from the vault copy); video thumbnails a few seconds after the import, in probe.rs (playing a video still makes one if that failed).
     let mut thumb = None;
     let mut media = None;
     if kind == Kind::Image && len < 200 * 1024 * 1024 {

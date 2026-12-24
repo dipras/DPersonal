@@ -72,6 +72,31 @@ impl Session {
         Ok(())
     }
 
+    /// Encrypt a small file into the vault as its own object; returns its id.
+    pub fn store_blob(&self, bytes: &[u8]) -> Result<String> {
+        let tid = crypto::random_id();
+        object::encrypt_to(self.key(), &tid, Cursor::new(bytes), bytes.len() as u64, &self.vault.object_path(&tid))?;
+        Ok(tid)
+    }
+
+    /// Give a video that was probed already its filmstrip (an older one is removed).
+    pub fn set_strip(&self, item_id: &str, strip: String) -> Result<()> {
+        let old = {
+            let mut idx = self.index.lock().unwrap();
+            let Some(m) = idx.items.iter_mut().find(|it| it.id == item_id).and_then(|it| it.media.as_mut()) else {
+                drop(idx);
+                let _ = fs::remove_file(self.vault.object_path(&strip));
+                bail!("item not found");
+            };
+            m.strip.replace(strip)
+        };
+        self.save_index()?;
+        if let Some(o) = old {
+            let _ = fs::remove_file(self.vault.object_path(&o));
+        }
+        Ok(())
+    }
+
     /// Remember what the background pass found out about items (one save for all).
     pub fn set_media(&self, found: Vec<(String, MediaInfo)>) -> Result<()> {
         if found.is_empty() {
@@ -383,7 +408,8 @@ impl Session {
         self.save_index()?;
         for it in removed {
             let _ = fs::remove_file(self.vault.object_path(&it.id));
-            for o in it.thumb.iter().chain(it.subs.iter().map(|s| &s.id)) {
+            let strip = it.media.as_ref().and_then(|m| m.strip.as_ref());
+            for o in it.thumb.iter().chain(strip).chain(it.subs.iter().map(|s| &s.id)) {
                 let _ = fs::remove_file(self.vault.object_path(o));
             }
         }

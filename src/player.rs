@@ -25,6 +25,7 @@ use crate::shared::{Session, Shared};
 const MPV_EVENT_SHUTDOWN: c_int = 1;
 const MPV_EVENT_END_FILE: c_int = 7;
 const MPV_EVENT_FILE_LOADED: c_int = 8;
+const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
 const MPV_EVENT_CLIENT_MESSAGE: c_int = 16;
 const MPV_END_FILE_REASON_ERROR: c_int = 4;
 const MPV_ERROR_LOADING_FAILED: c_int = -13;
@@ -840,6 +841,17 @@ pub enum Probed {
     Skipped,
 }
 
+/// A picture as RGB: width, height, data.
+pub type Frame = (u32, u32, Vec<u8>);
+
+/// What `Prober::probe_frame` brings back besides the numbers.
+#[derive(Default)]
+pub struct Pictures {
+    pub thumb: Option<Frame>,
+    /// `STRIP_FRAMES` pictures, or none.
+    pub strip: Vec<Frame>,
+}
+
 /// Reads what a video is made of without showing it. One mpv, many files; the file is read through
 /// vault:// like the player does, so nothing plain touches the disk.
 pub struct Prober {
@@ -964,14 +976,20 @@ impl Prober {
     }
 
     pub fn probe(&mut self, sess: &Arc<Session>, id: &str) -> Probed {
+        self.probe_frame(sess, id, false, false).0
+    }
+
+    /// Like `probe`; also pictures from the video as RGB: one for its thumbnail (a few seconds in) and/or
+    /// `STRIP_FRAMES` spread over it for the filmstrip.
+    pub fn probe_frame(&mut self, sess: &Arc<Session>, id: &str, thumb: bool, strip: bool) -> (Probed, Pictures) {
         *self.ctx.target.lock().unwrap() = Some(sess.clone());
         if !self.cmd(&["loadfile", &format!("vault://{id}")]) {
-            return Probed::Skipped;
+            return (Probed::Skipped, Pictures::default());
         }
         if !self.wait_loaded(30.0) {
             let gone = !self.ctx.shared.is_current(sess) || !sess.has_media(id);
             self.finish();
-            return if gone { Probed::Skipped } else { Probed::Unreadable };
+            return (if gone { Probed::Skipped } else { Probed::Unreadable }, Pictures::default());
         }
         let num = |name: &str| self.prop(name).and_then(|s| s.parse::<f64>().ok());
         let mut info = MediaInfo { dur: num("duration").unwrap_or(0.0) as f32, ..Default::default() };
@@ -1001,12 +1019,53 @@ impl Prober {
                 _ => {}
             }
         }
-        self.finish();
-        if info.known() {
-            Probed::Found(info)
-        } else {
-            Probed::Unreadable
+        let mut pics = Pictures::default();
+        if have_v {
+            let dur = info.dur as f64;
+            if thumb {
+                // A little way in, so it isn't a black first frame.
+                pics.thumb = self.grab_frame(if dur > 3.0 { (dur * 0.1).clamp(1.0, 10.0) } else { 0.0 });
+            }
+            if strip && dur > 0.0 {
+                let n = crate::thumbs::STRIP_FRAMES;
+                let frames: Vec<Frame> = (0..n).filter_map(|i| self.grab_frame(dur * (i as f64 + 0.5) / n as f64)).collect();
+                // All or nothing: the strip is cut into equal parts.
+                if frames.len() == n {
+                    pics.strip = frames;
+                }
+            }
         }
+        self.finish();
+        (if info.known() { Probed::Found(info) } else { Probed::Unreadable }, pics)
+    }
+
+    /// A picture of the loaded video at `at` seconds.
+    fn grab_frame(&self, at: f64) -> Option<Frame> {
+        if at > 0.0 && self.cmd(&["seek", &format!("{at}"), "absolute+keyframes"]) {
+            let start = std::time::Instant::now();
+            while start.elapsed().as_secs() < 8 {
+                let ev = unsafe { &*(self.api.wait_event)(self.h, 0.2) };
+                if ev.event_id == MPV_EVENT_PLAYBACK_RESTART || ev.event_id == MPV_EVENT_END_FILE || ev.event_id == MPV_EVENT_SHUTDOWN {
+                    break;
+                }
+            }
+        }
+        for _ in 0..10 {
+            let a = [CString::new("screenshot-raw").ok()?, CString::new("video").ok()?];
+            let mut ptrs = [a[0].as_ptr(), a[1].as_ptr(), std::ptr::null()];
+            unsafe {
+                let mut node: Node = std::mem::zeroed();
+                if (self.api.command_ret)(self.h, ptrs.as_mut_ptr(), &mut node) >= 0 {
+                    let res = parse_screenshot(&node);
+                    (self.api.free_node_contents)(&mut node);
+                    if res.is_some() {
+                        return res;
+                    }
+                }
+            }
+            unsafe { (self.api.wait_event)(self.h, 0.2) };
+        }
+        None
     }
 }
 
@@ -1414,6 +1473,17 @@ pub mod tests {
             assert!(matches!(pr.probe(&cur, &crypto::random_id()), Probed::Skipped));
             // The same prober again: it starts clean after each file.
             assert!(matches!(pr.probe(&cur, &id), Probed::Found(_)));
+            // A picture from the video, for its thumbnail.
+            let (probed, pics) = pr.probe_frame(&cur, &id, true, true);
+            assert!(matches!(probed, Probed::Found(_)));
+            let (w, h, rgb) = pics.thumb.expect("a frame from the sample");
+            assert_eq!((w, h), (640, 360));
+            assert_eq!(rgb.len(), (w * h * 3) as usize);
+            assert_eq!(pics.strip.len(), crate::thumbs::STRIP_FRAMES, "filmstrip frames");
+            let imgs: Vec<_> = pics.strip.into_iter().filter_map(|(w, h, d)| image::RgbImage::from_raw(w, h, d)).map(image::DynamicImage::ImageRgb8).collect();
+            let jpeg = crate::thumbs::strip_jpeg(&imgs).expect("strip jpeg");
+            let back = image::load_from_memory(&jpeg).unwrap();
+            assert_eq!((back.width(), back.height()), (200 * crate::thumbs::STRIP_FRAMES as u32, 200));
         }
 
         // 3. Unknown id must fail.

@@ -354,6 +354,19 @@ impl App {
         false
     }
 
+    /// One frame of a filmstrip (square frames side by side), if it has loaded; requests it otherwise.
+    pub(super) fn draw_strip_frame(&mut self, painter: &egui::Painter, rect: Rect, rounding: f32, tid: &str, frame: usize) {
+        let n = crate::thumbs::STRIP_FRAMES as f32;
+        if let Some((tex, used, _)) = self.textures.get_mut(tid) {
+            *used = self.frame_no;
+            let uv = Rect::from_min_max(pos2(frame as f32 / n, 0.0), pos2((frame as f32 + 1.0) / n, 1.0));
+            painter.add(egui::epaint::RectShape::filled(rect, rounding, Color32::WHITE).with_texture(tex.id(), uv));
+        } else if !self.pending.contains(tid) && !self.failed.contains(tid) {
+            self.pending.insert(tid.to_string());
+            self.loader.thumb(tid.to_string());
+        }
+    }
+
     pub(super) fn empty_state(&mut self, ui: &mut egui::Ui, title: &str, hint: &str) {
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() / 2.0 - 90.0).max(20.0));
