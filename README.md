@@ -1,112 +1,260 @@
+<div align="center">
+
+<img src="icons/icon.png" alt="DPersonal logo" width="128" height="128">
+
 # DPersonal
 
-Media library with gallery and video player, shared with friends over the network, with a hidden encrypted private vault inside. Rust (egui) + libmpv. Windows and Linux (Wayland and X11).
+**Your photos, videos and games on your own PC, with a private encrypted vault hidden inside.**
+Browse them on the desktop, or from your phone over your own network. No cloud, no account.
 
-```powershell
-cargo run --release
+[![Release](https://img.shields.io/github/v/release/dipras/DPersonal?color=5495fc&label=release)](https://github.com/dipras/DPersonal/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/dipras/DPersonal/build.yml?label=build)](https://github.com/dipras/DPersonal/actions)
+![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-5495fc)
+![Rust](https://img.shields.io/badge/rust-egui%20%2B%20libmpv-5495fc)
+
+[Download](https://github.com/dipras/DPersonal/releases/latest) ·
+[Install](#install) ·
+[How it works](#how-it-works) ·
+[Phone access](#phone-access) ·
+[Security](#security) ·
+[Changelog](CHANGELOG.md)
+
+</div>
+
+---
+
+## What it is
+
+DPersonal is a desktop media library with a gallery and a video player, written in Rust. It adds two things most galleries don't have:
+
+| | |
+|---|---|
+| 🔒 **A hidden private vault** | Everything in it is encrypted (AES-256-GCM). It stays invisible until you unlock it, and videos play straight from the encrypted file without ever being decrypted to disk. |
+| 📱 **Your phone is the second screen** | Turn on phone access and scan a QR code. Browse, stream, upload and organise from any phone browser, or install it as an app. Share just the library with friends, never the vault. |
+
+It also keeps **games** in encrypted containers (Windows), remembers where you left each video, and converts videos on demand so they play on a slow connection.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph PC["Your PC · DPersonal"]
+        direction TB
+        L["📂 Library<br/>plain files, shareable"]
+        P["🔒 Private vault<br/>encrypted, hidden"]
+        G["🎮 Games<br/>VeraCrypt containers"]
+    end
+    PC -- "HTTPS on your network,<br/>or through your own tunnel" --> Phone["📱 Phone or friends<br/>browser / installed app"]
 ```
 
-Build `web/` first (see [Phone / friends](#phone--friends-lan)). Videos need libmpv. Windows: `libmpv-2.dll` in `lib\` during development, next to the exe for release. Linux: the system package (`libmpv2` on Debian/Ubuntu, `mpv-libs` on Fedora, `mpv` on Arch).
+There are two places to keep media, and one hidden door between them:
+
+| | **Library** | **Private vault** |
+|---|---|---|
+| Stored as | normal files in a folder you pick | encrypted objects with random names |
+| Visible to | you, and friends with the network password | only you, after the master password |
+| Phone | browse and stream with the network password | unlock with the master password on that device |
+| Opened by | always there | click the **DPersonal** title **5 times** within 3 s |
+
+```mermaid
+flowchart TD
+    NP["🔑 Network password"] --> LB["Browse and stream the Library"]
+    MP["🗝️ Master password<br/>entered on that device"] --> PV["Open the Private vault"]
+    MP --> ED["Upload, edit, tag, delete"]
+```
+
+On this PC the library is managed without a password. The two passwords only matter for phones and friends.
 
 ## Install
 
-### Windows
+**Windows** and **Linux** (Wayland and X11). Grab the latest build from the [Releases page](https://github.com/dipras/DPersonal/releases/latest).
 
-```powershell
-cargo build --release
-copy target\release\dpersonal.exe dist\dpersonal-setup.exe
-```
+<details open>
+<summary><b>Windows</b></summary>
 
-Run `dpersonal-setup.exe` → **Install**. It copies itself to `%LOCALAPPDATA%\DPersonal`, adds Start Menu and Desktop shortcuts, the `dpersonal` command and an entry in Settings → Apps (uninstall there; the library and settings are kept). Release builds bundle `libmpv-2.dll`.
+Run `dpersonal-setup.exe` and click **Install**. It copies itself to `%LOCALAPPDATA%\DPersonal`, adds Start Menu and Desktop shortcuts, the `dpersonal` command, and an entry in *Settings → Apps*. Uninstall there; your library and settings are kept. The installer bundles `libmpv-2.dll`.
 
-### Linux
+</details>
 
-Install libmpv (above), then from `dpersonal-linux-x86_64.tar.gz` or your own `target/release`:
+<details>
+<summary><b>Linux</b></summary>
+
+Install libmpv first: `libmpv2` on Debian/Ubuntu, `mpv-libs` on Fedora, `mpv` on Arch. Then, from `dpersonal-linux-x86_64.tar.gz`:
 
 ```sh
-./dpersonal --install
+./dpersonal --install      # ~/.local/bin + an app menu entry, no root
+dpersonal --uninstall      # removes both; library and ~/.config/DPersonal are kept
+dpersonal --stop           # quits it when it runs in the background
 ```
 
-It copies itself to `~/.local/bin` and adds an app menu entry (no root). `dpersonal --uninstall` removes both; the library and settings (`~/.config/DPersonal`) are kept. `dpersonal --stop` quits it when it runs in the background.
+Not available on Linux: the Games tab (games already in a vault stay untouched) and drag & drop from the file manager on Wayland (use **+ Add**).
 
-Not on Linux: the Games tab (games already in a vault stay untouched), and drag & drop from the file manager on Wayland (use **+ Add**).
+</details>
+
+<details>
+<summary><b>Build from source</b></summary>
+
+You need Rust and Node.js. Build the web app first, because `web/dist` is embedded in the executable:
+
+```powershell
+cd web
+npm ci
+npm run build
+cd ..
+cargo run --release
+```
+
+Videos need libmpv: put `libmpv-2.dll` in `lib\` while developing on Windows (next to the exe for a release), or install the system package on Linux. For a Windows installer: `cargo build --release`, then copy `target\release\dpersonal.exe` to `dist\dpersonal-setup.exe`.
+
+`cargo test` runs the crypto, vault, library, server API and libmpv playback tests. On Linux, `cargo test -- --ignored window` also plays a video in a real window.
+
+</details>
 
 ### Updates
 
-A few seconds after start, and twice a day, DPersonal asks GitHub for the latest release of this repository. When it is newer, an **Update 1.x.y** button appears in the top bar. It opens a window with the release notes (the matching section of [CHANGELOG.md](CHANGELOG.md)) and **Update now**, **Later** and **Skip this version**.
+DPersonal checks GitHub for a newer release a few seconds after start and twice a day. When there is one, an **Update 1.x.y** button appears in the top bar with the release notes and **Update now**, **Later** and **Skip this version**.
 
-On Windows, **Update now** downloads `dpersonal-setup.exe` from that release, checks it against the SHA-256 GitHub publishes for it (`SHA256SUMS` is the fallback), closes DPersonal, installs over it and opens it again. Your library and settings stay. If the download or the checksum fails, nothing is run. This catches a broken or cut download; it is not a code signature, so an update is as trustworthy as the releases of this repository. On Linux the button opens the release page.
+On Windows, *Update now* downloads `dpersonal-setup.exe`, verifies its SHA-256 against what GitHub publishes (`SHA256SUMS` is the fallback), closes DPersonal, installs over it and reopens it. Your library and settings stay, and nothing is run if the download or checksum fails. This catches a broken download; it is not a code signature, so an update is as trustworthy as this repository's releases. On Linux the button opens the release page. *Settings → Check for updates* turns it off; only the release is requested, nothing about you or your library is sent.
 
-Settings → **Check for updates** turns the checks off; **Check now** asks right away. Only the release is requested: nothing about you or your library is sent. Releases need `SHA256SUMS` and a `## <version>` section in CHANGELOG.md, both done by the release workflow.
+## Getting started
 
-## Library and private vault
+1. **Create the library.** On first start, pick a folder. An existing standalone vault can be moved into it.
+2. **Add media.** **+ Add → Files…** or **Folder…**, or drag and drop. A folder becomes an album and its subfolders become albums too. A ZIP or RAR becomes one album named after the archive (multi-part RAR: pick `.part1.rar`; encrypted archives aren't supported).
+3. **Unlock the private vault.** Click the **DPersonal** title 5 times and enter the **Master password**. The first time, this sets it and creates the vault. Tabs **Library | Private | Games** appear. The padlock (**Lock**) closes it again, and so does auto-lock.
 
+## Features
+
+### Browse, sort and tag
+- Albums and media in a grid; **sort** by recently added, first added, newest, oldest or name (natural order, so `IMG_2` comes before `IMG_10`). The same menu exists on the phone, and the choice is remembered.
+- **Tags**: *Tags ▾* lists every tag, most used first, with the number of results each would leave. Click for "has", **Exclude** (or right-click) for "not", and pick *All* or *Any* when you use several. Games have their own tags with the same filter.
+- **Video tiles preview themselves.** Every video gets a thumbnail and a six-frame filmstrip shortly after import. Move the pointer across a tile on the desktop to scrub through it; on the phone, hold a tile to play it. Tiles also show the length and `4K` / `1080p` / `720p` badges.
+
+### Video player
+- Plays MKV and everything libmpv knows, with the subtitle tracks inside. SRT, VTT, ASS and SSA files next to a video are imported with it when the names match (`Film.mkv` + `Film.en.srt`, also inside a ZIP or RAR), or use **CC → Add subtitle file**. `J` switches subtitles. They are encrypted along with a private video.
+- **Continue watching**: a video resumes where you left it, and unfinished ones are listed on the home page (right-click to remove one). Clips under a minute aren't remembered. Positions live with the media, so they are encrypted in private, and friends never see them.
+- **Size and codecs** of every photo and video are remembered (video: length, frame rate, codecs, rotation too) and shown in the viewer, for example `1920×1080 · 1080p`.
+
+### Move, export and keep it safe
+- **Move** media (or a whole album with its tags and cover) between the Library, Private, or *another vault*: a DPersonal library on another folder or disk, or its private vault. Subtitles and watching positions go along, and every file is checked in its new place before the original is deleted. Moving out of Private asks first, because it is no longer encrypted there.
+- **Export** to normal files with **Save as…** (`Ctrl+S`), **Export…** or **Export album…**. Subtitles come along, copies are checked against the stored checksum, and nothing is ever overwritten.
+- To open another library: *Settings → Library → Change* (this locks private; phones then log in with that library's network password).
+
+### Games (private, Windows only)
+Needs [VeraCrypt](https://veracrypt.io).
+
+```mermaid
+flowchart LR
+    A["Add game<br/>folder or ZIP/RAR"] --> B["Own VeraCrypt container<br/>NTFS, size + 20%"]
+    B --> C["Play<br/>mount on its drive letter"]
+    C --> D["Game runs"]
+    D --> E["Last process exits"]
+    E --> F["Unmount after ~6 s"]
 ```
-<library>\              public library (visible folder)
-  library.json          network password check
-  index.json, objects\  plain media and thumbnails
-  .cache\               private vault (hidden): encrypted
+
+Each game gets its own container inside the private vault, with a password derived from the vault key. Creating one asks for admin once. **Open files** mounts it for browsing and **Stop** unmounts it. Locking or closing the app force-unmounts everything, and auto-lock waits while a game drive is mounted. Games may share a drive letter, since it only has to be free while that game is mounted; two games on the same letter can't run at the same time.
+
+## Phone access
+
+```mermaid
+flowchart LR
+    S["⚙️ Settings<br/>Phone access: on"] --> Q["Scan the QR code"]
+    Q --> W["Accept the certificate<br/>warning once"]
+    W --> N["Log in with the<br/>network password"]
+    N --> B["📚 Browse and stream"]
+    B -. "5 taps on the title +<br/>master password" .-> U["Upload, edit, Private"]
 ```
 
-1. First start: create the library (pick a folder). An existing standalone vault can be moved into it.
-2. After that DPersonal opens straight into the library. On this PC it is managed without a password (add, edit, move, delete).
-3. Click the **DPersonal** title 5 times (within 3 s) → enter the **Master password**. The first time this sets it and creates the private vault.
-4. With private unlocked: tabs **Library | Private | Games**, and moving media between them. **Lock** (padlock) closes private; auto-lock does too.
+1. *Settings →* turn on **Phone access**. The first time it asks for a **Network password** (for phones and friends). Windows Firewall asks once: allow **Private** networks only. On Linux, open `8443/tcp` if you use a firewall.
+2. Scan the QR code on the same Wi-Fi, accept the certificate warning once (*Advanced → Proceed*), and log in.
+3. For the private vault and editing, tap the title 5 times on the phone and enter the master password. That unlocks uploads, editing and Private for that device only. Hold a photo or video for **Move**, **Set cover**, **Select** and **Delete**.
 
-**+ Add → Files…** (into the open album), **+ Add → Folder…**, or drag & drop. A folder becomes an album; its subfolders become albums. A ZIP or RAR becomes one album named after the archive (multi-part RAR: pick `.part1.rar`). Encrypted archives are not supported.
+Changing the network password logs every phone out. Wrong network-password tries are limited to 5 a minute.
 
-**Move**: **Move to…** in the viewer (**⋯**) and for selected media, or **⋯ → Move album to…** for a whole album with its tags and cover. Pick an album in the same place, in **Library** / **Private** (while private is unlocked), or in **Another vault**: a DPersonal library in another folder or on another disk, or its private vault (with its own master password). If there is none yet, it can be created there. Subtitles and the watching position go along. Each file is verified in its new place before the original is deleted. Moving out of Private into a library asks first: it is no longer encrypted there. On an SSD, traces of a file that was in the Library can remain on the disk after it moves to Private.
+<details>
+<summary><b>Install as an app (home-screen icon, full screen)</b></summary>
 
-To open the other library: Settings → Library → **Change**. This locks private; phones log in with that library's network password.
+Optional, and it needs **HTTPS** (the switch is greyed out without it). Turn on *Settings → Install as app*. The PC creates its own certificate authority (it never leaves the PC and is created only when you switch this on). On the phone: scan the first QR code, install the downloaded certificate as a CA certificate (Settings shows the steps and the fingerprint to compare), then open the second QR code's address (`https://<pc-name>.local:8443`) and choose *Install app*.
 
-**Export**: **Save as…** in the viewer (**⋯** or `Ctrl+S`), **Export…** for selected media, or **⋯ → Export album…**. It saves copies as normal files (from private too, so those copies are not encrypted), with their subtitle files, and checks them against the stored checksum. Existing files are never overwritten, except the one you pick in Save as.
+Phones that skip this keep using the browser. The server certificate follows the PC name and LAN IP by itself, and the phone's copy of the CA stays valid. If `.local` doesn't resolve, the same page works by the PC's IP. Switching it off, or switching HTTPS off, returns to the self-signed certificate. The service worker only stores the page and its scripts, never library content.
 
-## Tags
+</details>
 
-**Tags ▾** lists every tag, most used first, with the number of results each would leave. Type to search, click for "has", **Exclude** (or right-click) for "not"; with two or more, choose All or Any. Picked tags stay in the bar, click one to remove it. Typing a tag in the search box offers it as a filter too. Games have their own tags with the same filter.
+<details>
+<summary><b>From outside your home, a tunnel or VPN</b></summary>
 
-## Video and subtitles
+*Reachable from* picks who can connect: this PC only (`localhost`), the network (`0.0.0.0`), or the network with IPv6 (`[::]`). When a tunnel adds its own encryption, turn **HTTPS** off, best together with `localhost`:
 
-A video continues where you left it, and the home page lists unfinished ones under **Continue watching** (right-click to remove one). Clips under a minute aren't remembered. Positions are stored with the media, so encrypted in private. A phone uses the same positions once private is unlocked on it; friends never see them.
+```sh
+tailscale serve 8443
+cloudflared tunnel --url http://localhost:8443
+```
 
-**Size and codecs.** Every photo and video remembers its resolution (video also its length and codecs). Photos get it on import. Videos, and everything added before this existed, are looked at in the background a few seconds after the library opens (private: while it is unlocked); nothing is written to disk for it. The viewer shows it (`1920×1080 · 1080p`), the phone shows a `4K` / `1080p` / `720p` badge on video tiles, and the API sends it as `media`.
+Plain HTTP on `0.0.0.0` or `[::]` is readable by others on the same network. Closing the window keeps the server running in the background; *Settings → Quit DPersonal* stops it.
 
-The desktop plays MKV and the other formats libmpv knows, with the subtitle tracks inside them. Subtitle files (SRT, VTT, ASS, SSA) next to a video are imported with it when the names match: `Film.mkv` + `Film.srt` or `Film.en.srt`, also inside a ZIP or RAR. For others use **CC → Add subtitle file** in the player, or drop them on the video. `J` switches subtitles. They are stored like the video, so encrypted in private.
+</details>
 
-Phones get the same subtitles (without ASS styling; picture subtitles such as PGS only show on the desktop). MKV is not converted: Chrome plays H.264/VP9/AV1 video with AAC/MP3/Opus sound, but not AC-3 or DTS sound, and HEVC only on some devices. Safari doesn't play MKV.
+### Video quality on the phone
 
-**Quality on the phone.** Tap the size at the bottom of the player (`1080p`, `720p` ...) to choose **Auto**, **Original** or a smaller size. Smaller sizes are made by the laptop when first watched (H.264 + stereo AAC, in 6 s pieces, starting where you are, so seeking works) and kept; only what was watched is stored, in the user's cache folder (`%LOCALAPPDATA%\DPersonal\cache`), encrypted for private. **Auto** plays the original unless the phone says its connection is too slow for it (Chrome/Android; Safari doesn't tell), and falls back to a converted copy when the browser can't play the file or its sound (HEVC, AC-3/DTS, MKV, AVI ...). Settings → **Phone video kept for / limit** controls how long and how much is kept (7 days and 5 GB by default); the least recently watched goes first, and **Clear now** deletes it all. The laptop uses the CPU while converting (two videos at most at the same time). A video the laptop hasn't looked at yet (a few seconds after it opens) can't be converted.
+Tap the size at the bottom of the player (`1080p`, `720p` …) to choose **Auto**, **Original** or a smaller size.
 
-## Games (private, Windows only)
+```mermaid
+flowchart TD
+    P["▶ Play on the phone"] --> M{"Choice"}
+    M -- "Original" --> O["Original file"]
+    M -- "1080p / 720p / 480p" --> C["Converted copy"]
+    M -- "Auto" --> A{"Browser can play<br/>the file and its sound?"}
+    A -- "no: HEVC, AC-3/DTS, MKV, AVI…" --> C
+    A -- "yes" --> F{"Connection fast<br/>enough?"}
+    F -- "yes, or unknown" --> O
+    F -- "too slow" --> C
+```
 
-Needs [VeraCrypt](https://veracrypt.io). **Games → Add game ▾** → from a folder or a ZIP/RAR (or drop one): each game goes into its own VeraCrypt container (NTFS, game size + 20%) inside the private vault; archives are extracted straight into it. Creating a container asks for admin once. The container password is derived from the vault key.
+A converted copy is made by the laptop the first time a size is watched (H.264 + stereo AAC in 6-second pieces, starting where you are, so seeking works). Only what was watched is kept, in the user's cache folder (encrypted for private). *Settings → Phone video kept for / limit* controls how long and how much (7 days and 5 GB by default; the least recently watched goes first), and **Clear now** deletes it all. Converting uses the CPU, two videos at most at a time. If a conversion fails, the original plays.
 
-**Play** mounts it to the game's drive letter, starts the exe, and unmounts ~6 s after the last process from that drive exits. **Open files** mounts it for browsing; **Stop** unmounts. Locking or closing the app force-unmounts everything; auto-lock waits while a game drive is mounted.
-
-## Phone / friends (LAN)
-
-1. Settings → turn on **Phone access**. The first time it asks for a **Network password** (for phones and friends). Windows Firewall asks once: allow **Private** networks only. On Linux, open the port (8443/tcp) if you use a firewall.
-2. Scan the QR code, accept the certificate warning once, log in with the network password.
-3. Own tunnel or VPN: with Phone access on, **Reachable from** picks who can connect: this PC only (`localhost`), the network (`0.0.0.0`), or the network with IPv6 (`[::]`). Turn **HTTPS** off when the tunnel adds its own, for example `tailscale serve 8443` or `cloudflared tunnel --url http://localhost:8443`, best with `localhost`. Plain HTTP on `0.0.0.0` or `[::]` is readable by others on the same network.
-
-**Install as app (optional).** The default needs nothing beyond the certificate warning. To install DPersonal on a phone as an app (home-screen icon, full screen), turn on Settings → **Install as app**. The PC makes its own certificate authority (never leaves the PC; created only when you switch this on). On the phone: scan the first QR code, install the downloaded certificate as a CA certificate (Settings shows the steps and the fingerprint to compare), then open the second QR code's address (`https://<pc-name>.local:8443`) and choose Install app. Phones that skip this keep using the browser as before. The server certificate follows the PC name and LAN IP by itself; the phone's copy of the CA stays valid. If `.local` doesn't resolve on a phone, the same page also works by the PC's IP, which is in the certificate too. Turning it off, or switching HTTPS off, returns to the self-signed certificate. The service worker only stores the page and its scripts, never library content.
-4. Closing the window keeps the server running in the background. Opening DPersonal again shows the window; Settings → **Quit DPersonal** stops it.
-
-| | Library | Private |
-|---|---|---|
-| Browse, stream | network password | master password on that device |
-| Upload, edit, tag, delete | master password on that device | master password on that device |
-
-On the phone the same 5-tap trigger on the title asks for the master password and opens uploads, editing and private for that device only. Then hold a photo or video for Move, Set cover, Select and Delete. Changing the network password logs every phone out. Web app source: `web/` (React). Rebuild it with `npm run build` in `web/` before `cargo build`; `web/dist` is embedded in the exe.
+Phones get the same subtitles (without ASS styling; picture subtitles such as PGS only show on the desktop). Safari doesn't play MKV, and Chrome can't play AC-3 or DTS sound.
 
 ## Security
 
-- Library: not encrypted (it's shared). The network password only gates phone logins (without one the server stays off); rate-limited to 5 wrong tries a minute.
-- Private vault: Argon2id → wrapped random master key; AES-256-GCM, 1 MB chunks, per-file key, random file names; encrypted index and thumbnails.
-- Private video is streamed to libmpv via `vault://`, decrypted in memory. No temp files.
-- Key in RAM only; auto-lock on idle.
-- The 5-tap trigger only hides the private vault from casual eyes; the web app code is visible to anyone logged in. The master password and the encryption are what protect it.
+```mermaid
+flowchart LR
+    PW["Master password"] -- "Argon2id" --> K["Key that unwraps"]
+    K --> MK["Master key<br/>random, in RAM only"]
+    MK --> FK["Per-file key"]
+    FK -- "AES-256-GCM<br/>1 MB chunks" --> OBJ[("Encrypted objects<br/>random file names")]
+    OBJ -- "vault://" --> MPV["libmpv<br/>decrypts in memory"]
+```
 
-Deleting originals on an SSD doesn't guarantee they're unrecoverable.
+- **Private vault:** Argon2id wraps a random master key; AES-256-GCM with 1 MB chunks and a key per file; random file names; the index and thumbnails are encrypted too.
+- **Playback:** private video is streamed to libmpv through `vault://` and decrypted in memory. No temp files.
+- **The key lives in RAM only**, and auto-lock clears it when idle.
+- **Library:** not encrypted, because it is shared. The network password only gates phone logins (without one, the server stays off).
+- **Updates and privacy:** the only outgoing request is the release check, and it can be turned off.
 
-`cargo test` runs crypto, vault, library, server API and libmpv playback tests. On Linux `cargo test -- --ignored window` also plays a video in the real window.
+> [!NOTE]
+> The 5-click trigger only hides the private vault from casual eyes. The web app's code is visible to anyone logged in; the master password and the encryption are what protect your files.
+> Deleting originals on an SSD doesn't guarantee they can't be recovered, and traces of a file that was in the Library can remain on the disk after it moves to Private.
+
+## Under the hood
+
+| | |
+|---|---|
+| Desktop app | Rust, [egui](https://github.com/emilk/egui) / eframe |
+| Video | [libmpv](https://mpv.io), reading encrypted objects through a custom `vault://` stream |
+| Phone / web app | React, served by the built-in HTTPS server (`web/`, embedded in the exe). API: [web/API.md](web/API.md) |
+| Crypto | Argon2id, AES-256-GCM |
+| Games | VeraCrypt containers (Windows) |
+| Releases | GitHub Actions on version tags: installer, `SHA256SUMS`, notes taken from [CHANGELOG.md](CHANGELOG.md) |
+
+## Project layout
+
+```
+src/            the desktop app and the server (app/ is the UI)
+web/            the phone web app (React), API.md describes the endpoints
+icons/          app icons
+archive/        an early prototype of the server
+.github/        the release workflow
+```
+
+## Contributing
+
+Issues and pull requests are welcome. Please run `cargo test` before sending a change, and add a line to [CHANGELOG.md](CHANGELOG.md) for anything a user would notice.
