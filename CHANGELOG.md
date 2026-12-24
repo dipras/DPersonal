@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.7.1
+
+### Changed
+- **A new logo.** A padlock with a play button, in every size: the Windows icon, the window and Linux icons, and the phone's home-screen icon and favicon.
+- **The update window is easier to read.** It is wider and as tall as its notes need (it only scrolls when they don't fit), the notes sit directly on the window instead of in a grey box, and they keep their structure: section titles, bullets with a bold lead-in, `code`. There is a **Full notes on GitHub** link next to the notes.
+
+### Fixed
+- The notes in the update window were squeezed into a strip about 60 px tall, however long they were, so they had to be scrolled line by line.
+
+### Notes
+- The README is rewritten for people finding the project: diagrams of how it works, install and build steps, and security in one place.
+
 ## 1.7.0
 
 ### Added
