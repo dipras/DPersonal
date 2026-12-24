@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { mediaUrl, thumbUrl, type Item } from './api';
-import { formatSize } from './filters';
+import { formatSize, mediaInfo } from './filters';
 import { IconBack, IconChevron, IconFullscreen } from './icons';
 import { itemMenu } from './edit';
 import { closeModal } from './modal';
@@ -290,7 +290,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
         <button className="icon-btn" onClick={onClose} aria-label="Back"><IconBack /></button>
         <div className="title">
           <div className="title-name">{item.name}</div>
-          <div className="title-sub">{index + 1} / {items.length}</div>
+          <div className="title-sub">{index + 1} / {items.length}{item.media ? ' · ' + mediaInfo(item.media) : ''}</div>
         </div>
         {item.kind === 'image' && <button className="icon-btn" onClick={fullPhoto} aria-label="Fullscreen"><IconFullscreen /></button>}
       </div>

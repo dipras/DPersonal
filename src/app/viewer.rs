@@ -300,7 +300,8 @@ impl App {
         let armed = v.delete_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
         let item_album = Self::album_of(&self.album_ids, &v.item).map(str::to_string);
         let is_video = matches!(v.content, Content::Mpv);
-        let (name, meta) = (v.item.name.clone(), format!("{}  ·  {} of {}", fmt_size(v.item.size), v.pos + 1, self.view.len()));
+        let dims = v.item.media.as_ref().and_then(|m| m.describe()).map(|d| format!("{d}  ·  ")).unwrap_or_default();
+        let (name, meta) = (v.item.name.clone(), format!("{dims}{}  ·  {} of {}", fmt_size(v.item.size), v.pos + 1, self.view.len()));
         let item_tags = v.item.tags.clone();
 
         if !self.fullscreen {

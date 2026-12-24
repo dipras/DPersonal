@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::archive;
 use crate::crypto;
-use crate::index::{Item, Kind};
+use crate::index::{Item, Kind, MediaInfo};
 use crate::media;
 use crate::object;
 use crate::shared::{now, Session, Shared};
@@ -455,13 +455,17 @@ pub(crate) fn import_reader(
 
     // Photo thumbnails are made now (from the vault copy); video thumbnails on first playback.
     let mut thumb = None;
+    let mut media = None;
     if kind == Kind::Image && len < 200 * 1024 * 1024 {
         report("Thumbnail", 2 * len);
-        if let Some(jpeg) = object::read_all(sess.key(), &id, &dst).ok().and_then(|b| thumbs::jpeg_thumb_from_bytes(&b)) {
-            let tid = crypto::random_id();
-            let tdst = sess.vault.object_path(&tid);
-            if object::encrypt_to(sess.key(), &tid, jpeg.as_slice(), jpeg.len() as u64, &tdst).is_ok() {
-                thumb = Some(tid);
+        if let Ok(bytes) = object::read_all(sess.key(), &id, &dst) {
+            media = thumbs::image_dims(&bytes).map(|(w, h)| MediaInfo { w, h, ..Default::default() });
+            if let Some(jpeg) = thumbs::jpeg_thumb_from_bytes(&bytes) {
+                let tid = crypto::random_id();
+                let tdst = sess.vault.object_path(&tid);
+                if object::encrypt_to(sess.key(), &tid, jpeg.as_slice(), jpeg.len() as u64, &tdst).is_ok() {
+                    thumb = Some(tid);
+                }
             }
         }
     }
@@ -487,6 +491,7 @@ pub(crate) fn import_reader(
         thumb: thumb.clone(),
         subs: Vec::new(),
         resume: None,
+        media,
     });
     drop(idx);
     if let Err(e) = sess.save_index() {

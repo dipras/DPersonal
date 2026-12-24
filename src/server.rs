@@ -815,6 +815,9 @@ async fn items(State(web): State<Arc<Web>>, headers: HeaderMap, Query(q): Query<
                 "id": i.id, "name": i.name, "kind": i.kind, "mime": i.mime, "size": i.size, "added": i.added,
                 "modified": i.modified, "thumb": i.thumb, "album": i.album, "tags": i.tags, "playable": playable(&i.mime),
             });
+            if let Some(m) = i.media.as_ref().filter(|m| m.known()) {
+                v["media"] = json!({ "w": m.w, "h": m.h, "dur": m.dur, "vcodec": m.vcodec, "acodec": m.acodec, "label": m.label() });
+            }
             if owner {
                 v["resume"] = json!(i.resume.map(|r| r.pos));
             }
@@ -1526,13 +1529,23 @@ mod tests {
         assert_eq!(std::fs::read(public.vault.object_path(&id)).unwrap(), data, "public media is stored as-is");
         public.index.lock().unwrap().items.push(Item {
             id: id.clone(), name: "clip.mp4".into(), folder: String::new(), album: None, tags: vec!["beach".into()],
-            kind: Kind::Video, mime: "video/mp4".into(), size: data.len() as u64, added: 5, modified: 5, sha256: "x".into(), thumb: None, subs: Vec::new(), resume: None,
+            kind: Kind::Video, mime: "video/mp4".into(), size: data.len() as u64, added: 5, modified: 5, sha256: "x".into(), thumb: None, subs: Vec::new(), resume: None, media: None,
         });
         let (s, _, b) = call(&app, "GET", "/api/library", &friend, None, None).await;
         assert_eq!(s, StatusCode::OK);
         let lib: Value = serde_json::from_slice(&b).unwrap();
         assert_eq!((lib["unsorted"]["videos"].clone(), lib["tags"].clone()), (json!(1), json!(["beach"])));
         assert_eq!(lib["tag_counts"], json!({"beach": 1}));
+        // Size and codecs are sent once known, and left out before.
+        let (_, _, b) = call(&app, "GET", "/api/items?album=all", &friend, None, None).await;
+        assert!(serde_json::from_slice::<Value>(&b).unwrap()[0].get("media").is_none());
+        public.index.lock().unwrap().items.last_mut().unwrap().media =
+            Some(crate::index::MediaInfo { w: 3840, h: 2160, dur: 61.5, vcodec: "hevc".into(), acodec: "aac".into(), ..Default::default() });
+        let (_, _, b) = call(&app, "GET", "/api/items?album=all", &friend, None, None).await;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&b).unwrap()[0]["media"],
+            json!({"w": 3840, "h": 2160, "dur": 61.5, "vcodec": "hevc", "acodec": "aac", "label": "4K"})
+        );
         let uri = format!("/api/media/{id}");
         let (s, _, b) = call(&app, "GET", &uri, &friend, None, None).await;
         assert_eq!((s, b.as_ref()), (StatusCode::OK, data.as_slice()));

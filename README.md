@@ -61,6 +61,8 @@ To open the other library: Settings → Library → **Change**. This locks priva
 
 A video continues where you left it, and the home page lists unfinished ones under **Continue watching** (right-click to remove one). Clips under a minute aren't remembered. Positions are stored with the media, so encrypted in private. A phone uses the same positions once private is unlocked on it; friends never see them.
 
+**Size and codecs.** Every photo and video remembers its resolution (video also its length and codecs). Photos get it on import. Videos, and everything added before this existed, are looked at in the background a few seconds after the library opens (private: while it is unlocked); nothing is written to disk for it. The viewer shows it (`1920×1080 · 1080p`), the phone shows a `4K` / `1080p` / `720p` badge on video tiles, and the API sends it as `media`.
+
 The desktop plays MKV and the other formats libmpv knows, with the subtitle tracks inside them. Subtitle files (SRT, VTT, ASS, SSA) next to a video are imported with it when the names match: `Film.mkv` + `Film.srt` or `Film.en.srt`, also inside a ZIP or RAR. For others use **CC → Add subtitle file** in the player, or drop them on the video. `J` switches subtitles. They are stored like the video, so encrypted in private.
 
 Phones get the same subtitles (without ASS styling; picture subtitles such as PGS only show on the desktop). MKV is not converted: Chrome plays H.264/VP9/AV1 video with AAC/MP3/Opus sound, but not AC-3 or DTS sound, and HEVC only on some devices. Safari doesn't play MKV.

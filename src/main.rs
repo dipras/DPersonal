@@ -24,6 +24,7 @@ mod mdns;
 mod media;
 mod object;
 mod player;
+mod probe;
 mod server;
 mod shared;
 mod subs;
@@ -87,6 +88,7 @@ fn main() -> eframe::Result<()> {
     let shared = Arc::new(Shared::new());
     let _ = shared.open_public(); // a broken index shows as the setup screen
     shared::spawn_autolock(shared.clone());
+    probe::spawn(shared.clone());
     let (tx, rx) = mpsc::channel::<bool>(); // true = show, false = stop
     // What a second `dpersonal` or the tray icon asks for.
     let handle: Arc<dyn Fn(instance::Signal) + Send + Sync> = {

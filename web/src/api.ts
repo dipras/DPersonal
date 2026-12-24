@@ -9,6 +9,8 @@ export interface Item {
   added: number; modified: number; thumb: string | null; album: string; tags: string[]; playable: boolean;
   /** Seconds where the video was left; only sent to the owner. */
   resume?: number | null;
+  /** Size and codecs; missing until the laptop has looked at the file. */
+  media?: { w: number; h: number; dur: number; vcodec: string; acodec: string; label: string } | null;
 }
 export interface Sub { id: string; label: string; lang: string; file: boolean }
 /** `silent`: the audio format, when browsers can't play it. */

@@ -47,3 +47,13 @@ pub fn cover_jpeg(bytes: &[u8]) -> Result<Vec<u8>> {
 pub fn jpeg_thumb_from_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
     decode_image(bytes).ok().and_then(|img| jpeg_thumb(&img))
 }
+
+/// Width and height as shown (EXIF rotation applied), without decoding the picture.
+pub fn image_dims(bytes: &[u8]) -> Option<(u32, u32)> {
+    use image::metadata::Orientation::*;
+    let mut dec = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
+    let (w, h) = dec.dimensions();
+    let turned = matches!(dec.orientation().ok()?, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH);
+    let (w, h) = if turned { (h, w) } else { (w, h) };
+    (w > 0 && h > 0).then_some((w, h))
+}

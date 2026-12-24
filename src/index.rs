@@ -41,6 +41,67 @@ pub struct Item {
     /// Where a video was left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
+    /// What the file is made of. Filled in by a background pass (probe.rs), so older items get it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaInfo>,
+}
+
+/// Size and codecs of a photo or video. `w == 0`: looked at, but could not be read (not tried again).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct MediaInfo {
+    pub w: u32,
+    pub h: u32,
+    /// Seconds; 0 for photos.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dur: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fps: f32,
+    /// As mpv names them: h264, hevc, av1, aac, ac3 ...
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vcodec: String,
+    /// e.g. "Main 10".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vprofile: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub acodec: String,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+impl MediaInfo {
+    pub fn known(&self) -> bool {
+        self.w > 0 && self.h > 0
+    }
+
+    /// "1920×1080  ·  1080p" (the name is left out when it only repeats the height).
+    pub fn describe(&self) -> Option<String> {
+        let label = self.label()?;
+        let size = format!("{}×{}", self.w, self.h);
+        Some(if label == format!("{}p", self.h) { size } else { format!("{size}  ·  {label}") })
+    }
+
+    /// "4K", "1080p" ...: by the long or the short side, so wide films and phone videos count as what people call them.
+    pub fn label(&self) -> Option<&'static str> {
+        if !self.known() {
+            return None;
+        }
+        let (long, short) = (self.w.max(self.h), self.w.min(self.h));
+        Some(if long >= 3840 || short >= 2160 {
+            "4K"
+        } else if long >= 2560 || short >= 1440 {
+            "1440p"
+        } else if long >= 1920 || short >= 1080 {
+            "1080p"
+        } else if long >= 1280 || short >= 720 {
+            "720p"
+        } else if long >= 854 || short >= 480 {
+            "480p"
+        } else {
+            "SD"
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -183,6 +244,33 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolution_labels() {
+        let l = |w, h| MediaInfo { w, h, ..Default::default() }.label();
+        assert_eq!(l(3840, 2160), Some("4K"));
+        assert_eq!(l(4096, 1716), Some("4K")); // wide cinema crop
+        assert_eq!(l(1920, 1080), Some("1080p"));
+        assert_eq!(l(1920, 800), Some("1080p"));
+        assert_eq!(l(1080, 1920), Some("1080p")); // phone, upright
+        assert_eq!(l(1280, 720), Some("720p"));
+        assert_eq!(l(854, 480), Some("480p"));
+        assert_eq!(l(640, 360), Some("SD"));
+        assert_eq!(l(0, 0), None);
+    }
+
+    #[test]
+    fn media_info_is_optional_in_old_indexes() {
+        // An item written before media existed still loads, and a missing value is not written back.
+        let old = r#"{"id":"a","name":"n","kind":"video","mime":"video/mp4","size":1,"added":1,"modified":1,"sha256":"x"}"#;
+        let it: Item = serde_json::from_str(old).unwrap();
+        assert!(it.media.is_none());
+        assert!(!serde_json::to_string(&it).unwrap().contains("media"));
+        let mut it = it;
+        it.media = Some(MediaInfo { w: 1920, h: 1080, dur: 61.5, ..Default::default() });
+        let back: Item = serde_json::from_str(&serde_json::to_string(&it).unwrap()).unwrap();
+        assert_eq!(back.media, it.media);
+    }
 
     #[test]
     fn tags_and_album_names() {

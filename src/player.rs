@@ -17,6 +17,7 @@ use anyhow::anyhow;
 use anyhow::{bail, Context, Result};
 use libloading::Library;
 
+use crate::index::MediaInfo;
 use crate::object::ObjectReader;
 use crate::shared::{Session, Shared};
 
@@ -340,21 +341,41 @@ impl VaultStream {
     }
 }
 
+/// `vault://<id>` in `sess`.
+fn vault_stream(shared: &'static Shared, sess: Arc<Session>, uri: &str) -> Option<Box<VaultStream>> {
+    let id = uri.strip_prefix("vault://")?.trim_end_matches('/').to_string();
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if !sess.has_media(&id) {
+        return None;
+    }
+    let reader = ObjectReader::open(sess.key(), &id, &sess.vault.object_path(&id)).ok()?;
+    Some(Box::new(VaultStream { shared, sess, reader, pos: 0, cache: None }))
+}
+
+/// For the player: what the desktop shows.
 unsafe extern "C" fn stream_open(user: *mut c_void, uri: *mut c_char, info: *mut StreamCbInfo) -> c_int {
     let res = catch_unwind(AssertUnwindSafe(|| -> Option<Box<VaultStream>> {
         let shared: &'static Shared = &*(user as *const Shared);
         let uri = CStr::from_ptr(uri).to_string_lossy().into_owned();
-        let id = uri.strip_prefix("vault://")?.trim_end_matches('/').to_string();
-        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let sess = shared.session()?;
-        if !sess.has_media(&id) {
-            return None;
-        }
-        let reader = ObjectReader::open(sess.key(), &id, &sess.vault.object_path(&id)).ok()?;
-        Some(Box::new(VaultStream { shared, sess, reader, pos: 0, cache: None }))
+        vault_stream(shared, shared.session()?, &uri)
     }));
+    fill_stream(res, info)
+}
+
+/// For the prober: the library or vault it was pointed at, whatever the desktop shows.
+unsafe extern "C" fn probe_stream_open(user: *mut c_void, uri: *mut c_char, info: *mut StreamCbInfo) -> c_int {
+    let res = catch_unwind(AssertUnwindSafe(|| -> Option<Box<VaultStream>> {
+        let ctx: &'static ProbeCtx = &*(user as *const ProbeCtx);
+        let uri = CStr::from_ptr(uri).to_string_lossy().into_owned();
+        let sess = ctx.target.lock().unwrap().clone()?;
+        vault_stream(ctx.shared, sess, &uri)
+    }));
+    fill_stream(res, info)
+}
+
+unsafe fn fill_stream(res: std::thread::Result<Option<Box<VaultStream>>>, info: *mut StreamCbInfo) -> c_int {
     match res {
         Ok(Some(stream)) => {
             let info = &mut *info;
@@ -804,6 +825,197 @@ fn event_loop(inner: Arc<Inner>, tx: mpsc::Sender<PlayerEvent>, shared: Arc<Shar
     }
 }
 
+// ---------------------------------------------------------------- probing
+
+struct ProbeCtx {
+    shared: &'static Shared,
+    target: Mutex<Option<Arc<Session>>>,
+}
+
+#[derive(Debug)]
+pub enum Probed {
+    Found(MediaInfo),
+    /// Opened, but nothing usable in it (or it would not open): do not try again.
+    Unreadable,
+    /// The library locked or the item went away meanwhile: try again later.
+    Skipped,
+}
+
+/// Reads what a video is made of without showing it. One mpv, many files; the file is read through
+/// vault:// like the player does, so nothing plain touches the disk.
+pub struct Prober {
+    api: Api,
+    h: *mut c_void,
+    ctx: &'static ProbeCtx,
+}
+
+// SAFETY: the mpv handle is only used through &mut self.
+unsafe impl Send for Prober {}
+
+impl Prober {
+    pub fn new(shared: Arc<Shared>) -> Result<Self> {
+        let api = Api::load()?;
+        #[cfg(not(windows))]
+        crate::gl_video::c_numeric_locale();
+        let h = unsafe { (api.create)() };
+        if h.is_null() {
+            bail!("mpv_create failed");
+        }
+        let options: &[(&str, &str)] = &[
+            ("config", "no"),
+            ("terminal", "no"),
+            ("vo", "null"),
+            ("ao", "null"),
+            ("idle", "yes"),
+            ("pause", "yes"),
+            ("hwdec", "no"),
+            ("ytdl", "no"),
+            ("load-scripts", "no"),
+            ("resume-playback", "no"),
+            ("sub-auto", "no"),
+            ("audio-display", "no"),
+            ("cache", "no"),
+            ("demuxer-max-bytes", "8MiB"),
+            ("demuxer-max-back-bytes", "1MiB"),
+        ];
+        for (k, v) in options {
+            let (k, v) = (CString::new(*k)?, CString::new(*v)?);
+            unsafe { (api.set_option_string)(h, k.as_ptr(), v.as_ptr()) };
+        }
+        let rc = unsafe { (api.initialize)(h) };
+        if rc < 0 {
+            let msg = api.err(rc);
+            unsafe { (api.terminate_destroy)(h) };
+            bail!("mpv_initialize failed: {msg}");
+        }
+        let shared: &'static Shared = Box::leak(Box::new(shared));
+        let ctx: &'static ProbeCtx = Box::leak(Box::new(ProbeCtx { shared, target: Mutex::new(None) }));
+        let proto = CString::new("vault")?;
+        let rc = unsafe { (api.stream_cb_add_ro)(h, proto.as_ptr(), ctx as *const ProbeCtx as *mut c_void, probe_stream_open) };
+        if rc < 0 {
+            let msg = api.err(rc);
+            unsafe { (api.terminate_destroy)(h) };
+            bail!("can't register vault:// ({msg})");
+        }
+        Ok(Self { api, h, ctx })
+    }
+
+    fn cmd(&self, args: &[&str]) -> bool {
+        let cs: Vec<CString> = args.iter().filter_map(|a| CString::new(*a).ok()).collect();
+        let mut p: Vec<*const c_char> = cs.iter().map(|c| c.as_ptr()).collect();
+        p.push(std::ptr::null());
+        unsafe { (self.api.command)(self.h, p.as_mut_ptr()) >= 0 }
+    }
+
+    fn prop(&self, name: &str) -> Option<String> {
+        let n = CString::new(name).ok()?;
+        unsafe {
+            let p = (self.api.get_property_string)(self.h, n.as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (self.api.free)(p as *mut c_void);
+            Some(s)
+        }
+    }
+
+    /// Wait for FILE_LOADED (true) or the end of the attempt (false).
+    fn wait_loaded(&self, secs: f64) -> bool {
+        let start = std::time::Instant::now();
+        loop {
+            let ev = unsafe { &*(self.api.wait_event)(self.h, 0.5) };
+            match ev.event_id {
+                MPV_EVENT_FILE_LOADED => return true,
+                MPV_EVENT_END_FILE | MPV_EVENT_SHUTDOWN => return false,
+                _ => {}
+            }
+            if start.elapsed().as_secs_f64() > secs {
+                return false;
+            }
+        }
+    }
+
+    /// Size of the picture as shown (turned upright for phone videos), once the first frame is decoded.
+    fn first_frame_size(&self) -> Option<(u32, u32)> {
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < 8 {
+            let p = |k: &str| self.prop(&format!("video-params/{k}")).and_then(|s| s.parse::<u32>().ok());
+            if let (Some(w), Some(h)) = (p("w"), p("h")) {
+                let turned = matches!(p("rotate"), Some(90 | 270));
+                return Some(if turned { (h, w) } else { (w, h) });
+            }
+            let ev = unsafe { &*(self.api.wait_event)(self.h, 0.1) };
+            if ev.event_id == MPV_EVENT_END_FILE || ev.event_id == MPV_EVENT_SHUTDOWN {
+                break;
+            }
+        }
+        None
+    }
+
+    /// Back to idle, so the next file starts clean.
+    fn finish(&self) {
+        self.cmd(&["stop"]);
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < 5 {
+            let ev = unsafe { &*(self.api.wait_event)(self.h, 0.2) };
+            if ev.event_id == MPV_EVENT_END_FILE || ev.event_id == 0 && start.elapsed().as_millis() > 400 {
+                break;
+            }
+        }
+    }
+
+    pub fn probe(&mut self, sess: &Arc<Session>, id: &str) -> Probed {
+        *self.ctx.target.lock().unwrap() = Some(sess.clone());
+        if !self.cmd(&["loadfile", &format!("vault://{id}")]) {
+            return Probed::Skipped;
+        }
+        if !self.wait_loaded(30.0) {
+            let gone = !self.ctx.shared.is_current(sess) || !sess.has_media(id);
+            self.finish();
+            return if gone { Probed::Skipped } else { Probed::Unreadable };
+        }
+        let num = |name: &str| self.prop(name).and_then(|s| s.parse::<f64>().ok());
+        let mut info = MediaInfo { dur: num("duration").unwrap_or(0.0) as f32, ..Default::default() };
+        let tracks = num("track-list/count").unwrap_or(0.0) as usize;
+        let (mut have_v, mut have_a) = (false, false);
+        for i in 0..tracks {
+            let t = |k: &str| self.prop(&format!("track-list/{i}/{k}"));
+            match t("type").as_deref() {
+                Some("video") if !have_v && t("albumart").as_deref() != Some("yes") && t("image").as_deref() != Some("yes") => {
+                    have_v = true;
+                    // What the first decoded frame says is right for turned phone videos too; the container's numbers are the fallback.
+                    let (w, h) = self.first_frame_size().unwrap_or_else(|| {
+                        (t("demux-w").and_then(|s| s.parse().ok()).unwrap_or(0u32), t("demux-h").and_then(|s| s.parse().ok()).unwrap_or(0u32))
+                    });
+                    info.w = w;
+                    info.h = h;
+                    info.fps = t("demux-fps").and_then(|s| s.parse().ok()).or_else(|| num("container-fps")).unwrap_or(0.0) as f32;
+                    info.vcodec = t("codec").unwrap_or_default();
+                    info.vprofile = t("codec-profile").unwrap_or_default();
+                }
+                Some("audio") if !have_a => {
+                    have_a = true;
+                    info.acodec = t("codec").unwrap_or_default();
+                }
+                _ => {}
+            }
+        }
+        self.finish();
+        if info.known() {
+            Probed::Found(info)
+        } else {
+            Probed::Unreadable
+        }
+    }
+}
+
+impl Drop for Prober {
+    fn drop(&mut self) {
+        unsafe { (self.api.terminate_destroy)(self.h) };
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     //! End-to-end with the real libmpv (skipped if it is missing).
@@ -930,6 +1142,7 @@ pub mod tests {
             thumb: None,
             subs: Vec::new(),
             resume: None,
+            media: None,
         });
         let shared = Arc::new(Shared::new());
         shared.set_session(Session { vault, master, index: Mutex::new(index), subs: Default::default() });
@@ -993,6 +1206,49 @@ pub mod tests {
         p.cmd(&["set", "pause", "no"]);
         drop(sess);
 
+        // Groundwork for phone quality: libmpv transcodes straight out of the vault to HLS, nothing plain on disk before the encoder.
+        let hls = dir.join("hls");
+        std::fs::create_dir_all(&hls).unwrap();
+        let h = hls.to_str().unwrap().replace('\\', "/");
+        let enc = H::new(&api, &[
+            ("config", "no"),
+            ("terminal", "no"),
+            ("o", &format!("{h}/out.m3u8")),
+            ("of", "hls"),
+            ("ofopts", &format!("hls_time=6,hls_playlist_type=vod,hls_segment_filename={h}/seg_%05d.ts")),
+            ("ovc", "libx264"),
+            ("ovcopts", "preset=veryfast,crf=26"),
+            ("oac", "aac"),
+            ("vf", "scale=-2:240,format=yuv420p"),
+        ]);
+        let user2 = Arc::into_raw(shared.clone()) as *mut c_void;
+        assert!(unsafe { (api.stream_cb_add_ro)(enc.h, proto.as_ptr(), user2, stream_open) } >= 0);
+        enc.cmd(&["loadfile", &format!("vault://{id}")]);
+        assert_eq!(enc.wait_for(MPV_EVENT_END_FILE, 60.0), 0);
+        drop(enc); // the muxer finishes its files on shutdown
+        let segs = std::fs::read_dir(&hls).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".ts")).count();
+        let m3u8 = std::fs::read_to_string(hls.join("out.m3u8")).unwrap_or_default();
+        assert!(!m3u8.is_empty());
+        assert!(segs >= 1 && m3u8.contains("EXT-X-ENDLIST"));
+
+        // Probe: size and codecs through the same vault:// path; an unknown id is skipped, not marked unreadable.
+        {
+            let mut pr = Prober::new(shared.clone()).unwrap();
+            let cur = shared.session().unwrap();
+            match pr.probe(&cur, &id) {
+                Probed::Found(i) => {
+                    assert_eq!((i.w, i.h), (640, 360));
+                    assert_eq!(i.vcodec, "mpeg4");
+                    assert!((i.dur - 4.0).abs() < 0.3, "dur {}", i.dur);
+                    assert_eq!(i.label(), Some("SD"));
+                }
+                other => panic!("probe should find the sample: {other:?}"),
+            }
+            assert!(matches!(pr.probe(&cur, &crypto::random_id()), Probed::Skipped));
+            // The same prober again: it starts clean after each file.
+            assert!(matches!(pr.probe(&cur, &id), Probed::Found(_)));
+        }
+
         // 3. Unknown id must fail.
         p.cmd(&["loadfile", &format!("vault://{}", crypto::random_id())]);
         assert_eq!(p.wait_for(MPV_EVENT_END_FILE, 20.0), MPV_END_FILE_REASON_ERROR);
@@ -1004,5 +1260,45 @@ pub mod tests {
 
         drop(p);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SPIKE, not a real test: can libmpv transcode to 720p, to HLS segments, from the middle, on a GPU?
+    /// Needs DPV_SPIKE_DIR with src1080.mp4. `cargo test spike_transcode -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn spike_transcode() {
+        let Ok(api) = Api::load() else { return };
+        let dir = std::path::PathBuf::from(std::env::var("DPV_SPIKE_DIR").unwrap());
+        let src = dir.join("src1080.mp4").to_str().unwrap().replace('\\', "/");
+        let out = dir.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(out.join("hls")).unwrap();
+        std::fs::create_dir_all(out.join("hls_mid")).unwrap();
+        let o = out.to_str().unwrap().replace('\\', "/");
+        let x264 = "preset=veryfast,crf=26";
+        let hls_v = format!("g=180,keyint_min=180,sc_threshold=0,{x264}");
+        let cases: Vec<(&str, Vec<(&str, String)>)> = vec![
+            ("mp4 x264 720p", vec![("o", format!("{o}/x264.mp4")), ("of", "mp4".into()), ("ovc", "libx264".into()), ("ovcopts", x264.into()), ("oac", "aac".into()), ("oacopts", "b=128k".into()), ("vf", "scale=-2:720,format=yuv420p".into())]),
+            ("mp4 nvenc 720p", vec![("o", format!("{o}/nvenc.mp4")), ("of", "mp4".into()), ("ovc", "h264_nvenc".into()), ("ovcopts", "preset=p4,cq=26".into()), ("oac", "aac".into()), ("oacopts", "b=128k".into()), ("vf", "scale=-2:720,format=yuv420p".into())]),
+            ("mp4 qsv 720p", vec![("o", format!("{o}/qsv.mp4")), ("of", "mp4".into()), ("ovc", "h264_qsv".into()), ("ovcopts", "global_quality=26".into()), ("oac", "aac".into()), ("oacopts", "b=128k".into()), ("vf", "scale=-2:720,format=nv12".into())]),
+            ("hls x264 720p", vec![("ofps", "30".into()), ("o", format!("{o}/hls/out.m3u8")), ("of", "hls".into()), ("ofopts", format!("hls_time=6,hls_playlist_type=vod,hls_segment_filename={o}/hls/seg_%05d.ts")), ("ovc", "libx264".into()), ("ovcopts", hls_v.clone()), ("oac", "aac".into()), ("oacopts", "b=128k".into()), ("vf", "scale=-2:720,format=yuv420p".into())]),
+            ("hls x264 from 30s", vec![("ofps", "30".into()), ("o", format!("{o}/hls_mid/out.m3u8")), ("of", "hls".into()), ("ofopts", format!("hls_time=6,hls_playlist_type=vod,start_number=5,output_ts_offset=30,hls_segment_filename={o}/hls_mid/seg_%05d.ts")), ("start", "30".into()), ("length", "18".into()), ("ovc", "libx264".into()), ("ovcopts", hls_v), ("oac", "aac".into()), ("oacopts", "b=128k".into()), ("vf", "scale=-2:720,format=yuv420p".into())]),
+        ];
+        for (name, opts) in cases {
+            let t = std::time::Instant::now();
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut o: Vec<(&str, &str)> = vec![("config", "no"), ("terminal", "no")];
+                o.extend(opts.iter().map(|(k, v)| (*k, v.as_str())));
+                let _ = &o;
+                let enc = H::new(&api, &o);
+                enc.cmd(&["loadfile", &src]);
+                enc.wait_for(MPV_EVENT_END_FILE, 300.0)
+            }));
+            let secs = t.elapsed().as_secs_f64();
+            match r {
+                Ok(reason) => println!("SPIKE {name}: end reason {reason} (0=eof, 4=error), {secs:.1}s wall"),
+                Err(_) => println!("SPIKE {name}: PANIC after {secs:.1}s"),
+            }
+        }
     }
 }

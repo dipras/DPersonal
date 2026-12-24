@@ -57,3 +57,14 @@ export function albumMeta(count: number, photos: number, videos: number): string
 
 export const formatSize = (n: number) =>
   n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + ' GB' : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+
+/** "1920×1080 · 1080p · 1:23:45" for the viewer's title line. */
+export function mediaInfo(m: NonNullable<Item['media']>): string {
+  const parts = [`${m.w}×${m.h}`];
+  if (m.label !== `${m.h}p`) parts.push(m.label);
+  if (m.dur > 0) {
+    const s = Math.round(m.dur), h = Math.floor(s / 3600), min = Math.floor((s % 3600) / 60), sec = s % 60;
+    parts.push(h ? `${h}:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${min}:${String(sec).padStart(2, '0')}`);
+  }
+  return parts.join(' · ');
+}

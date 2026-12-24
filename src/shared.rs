@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::crypto::{self, Key};
 use crate::games::Mount;
 use crate::importer::{Dest, Progress};
-use crate::index::{Game, Index, Item, Kind, Resume, Sub};
+use crate::index::{Game, Index, Item, Kind, MediaInfo, Resume, Sub};
 use crate::object;
 use crate::subs;
 use crate::vault::Vault;
@@ -70,6 +70,21 @@ impl Session {
             let _ = fs::remove_file(self.vault.object_path(&o));
         }
         Ok(())
+    }
+
+    /// Remember what the background pass found out about items (one save for all).
+    pub fn set_media(&self, found: Vec<(String, MediaInfo)>) -> Result<()> {
+        if found.is_empty() {
+            return Ok(());
+        }
+        self.mutate(|idx| {
+            for (id, info) in found {
+                if let Some(it) = idx.items.iter_mut().find(|it| it.id == id) {
+                    it.media = Some(info);
+                }
+            }
+            Ok(())
+        })
     }
 
     /// A video, or a subtitle file of one: what the player may open.
