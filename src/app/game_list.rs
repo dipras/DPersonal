@@ -354,14 +354,22 @@ impl App {
         let input = &mut self.game_tag_input;
         ui.scope_builder(egui::UiBuilder::new().max_rect(menu_rect), |ui| {
             ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::from_black_alpha(150);
-            ui.menu_button(RichText::new(icon::MORE).size(15.0), |ui| {
-                if let Some(a) = game_menu(ui, g, mount, vc_ok, &all_tags, input) {
+            // Opens on click and stays until a click elsewhere (a hover-driven menu closed when the pointer left the button).
+            let id = ui.make_persistent_id(("game_menu", &g.id));
+            let button = ui.add_sized(vec2(32.0, 28.0), egui::Button::new(RichText::new(icon::MORE).size(15.0)));
+            if button.clicked() {
+                ui.memory_mut(|m| m.toggle_popup(id));
+            }
+            egui::popup::popup_below_widget(ui, id, &button, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                ui.set_min_width(150.0);
+                if let Some(a) = game_menu(ui, g, mount, vc_ok, &all_tags, input, true) {
                     act = Some(a);
+                    ui.memory_mut(|m| m.close_popup());
                 }
             });
         });
         resp.context_menu(|ui| {
-            if let Some(a) = game_menu(ui, g, mount, vc_ok, &all_tags, &mut self.game_tag_input) {
+            if let Some(a) = game_menu(ui, g, mount, vc_ok, &all_tags, &mut self.game_tag_input, false) {
                 act = Some(a);
             }
         });
@@ -641,7 +649,7 @@ fn veracrypt_guide(ui: &mut egui::Ui) -> bool {
     .inner
 }
 
-fn game_menu(ui: &mut egui::Ui, g: &Game, mount: Option<games::Mount>, vc_ok: bool, all_tags: &[String], input: &mut String) -> Option<GameAct> {
+fn game_menu(ui: &mut egui::Ui, g: &Game, mount: Option<games::Mount>, vc_ok: bool, all_tags: &[String], input: &mut String, inline_tags: bool) -> Option<GameAct> {
     let mut act = None;
     let busy = matches!(mount.map(|m| m.state), Some(MountState::Mounting | MountState::Unmounting));
     let open_label = if mount.is_some() { "Open in Explorer" } else { "Open files" };
@@ -653,7 +661,13 @@ fn game_menu(ui: &mut egui::Ui, g: &Game, mount: Option<games::Mount>, vc_ok: bo
         act = Some(GameAct::Edit(g.clone()));
         ui.close_menu();
     }
-    if let Some(t) = tag_menu(ui, "Add tag", all_tags, &g.tags, input) {
+    // In the click popup the tags open in place (a submenu needs a real menu around it).
+    let tag = if inline_tags {
+        ui.collapsing("Add tag", |ui| tag_picker(ui, all_tags, &g.tags, input)).body_returned.flatten()
+    } else {
+        tag_menu(ui, "Add tag", all_tags, &g.tags, input)
+    };
+    if let Some(t) = tag {
         act = Some(GameAct::Tag(g.clone(), t));
     }
     if ui.button("Set cover image…").clicked() {

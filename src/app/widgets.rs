@@ -42,8 +42,13 @@ pub(super) fn tag_input(ui: &mut egui::Ui, all_tags: &[String], existing: &[Stri
 
 /// "+ Tag" menu: type a tag or pick an existing one.
 pub(super) fn tag_menu(ui: &mut egui::Ui, label: &str, all_tags: &[String], existing: &[String], input: &mut String) -> Option<String> {
+    ui.menu_button(label, |ui| tag_picker(ui, all_tags, existing, input)).inner.flatten()
+}
+
+/// Tag field plus the tags to pick from; the contents of the "Add tag" menu.
+pub(super) fn tag_picker(ui: &mut egui::Ui, all_tags: &[String], existing: &[String], input: &mut String) -> Option<String> {
     let mut out = None;
-    ui.menu_button(label, |ui| {
+    {
         ui.set_min_width(220.0);
         ui.horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(input).hint_text("Tag").desired_width(140.0).margin(Margin::symmetric(8, 5)));
@@ -71,7 +76,7 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, label: &str, all_tags: &[String], exis
                 }
             });
         }
-    });
+    }
     out
 }
 
