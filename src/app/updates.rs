@@ -11,28 +11,94 @@ pub(super) struct Act {
     page: bool,
     later: bool,
     skip: bool,
+    /// Open the full notes in the browser (the window stays).
+    notes: bool,
+}
+
+/// Body text of the notes: a step softer than the bold parts.
+const NOTE: Color32 = Color32::from_rgb(178, 185, 201);
+
+fn note_job(spans: &[update::Span], size: f32) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    use update::Span;
+    let mut job = LayoutJob::default();
+    let base = |color| TextFormat { font_id: FontId::proportional(size), color, line_height: Some(size * 1.55), ..Default::default() };
+    for s in spans {
+        match s {
+            Span::Plain(t) => job.append(t, 0.0, base(NOTE)),
+            Span::Bold(t) => job.append(t, 0.0, base(TEXT)),
+            Span::Code(t) => job.append(t, 0.0, TextFormat { font_id: FontId::monospace(size - 1.0), background: SURFACE3, ..base(TEXT) }),
+        }
+    }
+    job
+}
+
+/// The notes straight on the window: sections, bullets with their bold lead-in, code.
+fn draw_notes(ui: &mut egui::Ui, notes: &[update::Note]) {
+    use update::Note;
+    let mut first = true;
+    for n in notes {
+        match n {
+            Note::Heading(t) => {
+                if !first {
+                    ui.add_space(6.0);
+                }
+                ui.label(RichText::new(t.to_uppercase()).size(11.5).strong().color(ACCENT));
+                ui.add_space(3.0);
+            }
+            Note::Bullet(level, spans) => {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add_space(16.0 * *level as f32 + 2.0);
+                    ui.label(RichText::new("•").size(13.5).color(MUTED));
+                    ui.add(egui::Label::new(note_job(spans, 13.5)).wrap());
+                });
+                ui.add_space(3.0);
+            }
+            Note::Text(spans) => {
+                ui.add(egui::Label::new(note_job(spans, 13.5)).wrap());
+                ui.add_space(3.0);
+            }
+            Note::Gap => ui.add_space(4.0),
+        }
+        first = false;
+    }
 }
 
 /// The window: what changed, and Update / Later / Skip (or the progress).
 fn update_window(ctx: &egui::Context, state: &State, release: &Release) -> Act {
     let mut act = Act::default();
-    modal(ctx, "update", 440.0, |ui| {
-        modal_title(ui, &format!("DPersonal {} is available", release.version));
-        ui.label(RichText::new(format!("You have {}.", update::CURRENT)).color(MUTED));
-        ui.add_space(6.0);
-        let notes = update::plain_notes(&release.notes);
-        egui::Frame::default().fill(SURFACE2).corner_radius(8.0).inner_margin(Margin::same(10)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 300.0).clamp(120.0, 320.0)).show(ui, |ui| {
+    let width = (ctx.screen_rect().width() - 48.0).clamp(320.0, 580.0);
+    modal(ctx, "update", width, |ui| {
+        ui.label(RichText::new("UPDATE AVAILABLE").size(11.5).strong().color(ACCENT));
+        ui.label(RichText::new(format!("DPersonal {}", release.version)).size(22.0).strong());
+        ui.label(RichText::new(format!("You have {}", update::CURRENT)).color(MUTED));
+        ui.add_space(12.0);
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("What's new").strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                act.notes = ui.add(link("Full notes on GitHub ↗")).clicked();
+            });
+        });
+        ui.add_space(2.0);
+        ui.separator();
+        let notes = update::notes(&release.notes);
+        // Only as tall as the notes, up to most of the window; it scrolls past that. (min_scrolled_height:
+        // without it the window's own free height, which is small, would cut the area short.)
+        let room = (ctx.screen_rect().height() - 330.0).clamp(160.0, 560.0);
+        egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).auto_shrink([false, true]).show(ui, |ui| {
+            egui::Frame::default().inner_margin(Margin { right: 14, top: 4, bottom: 4, left: 0 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if notes.is_empty() {
                     ui.label(RichText::new("No release notes.").color(MUTED));
                 } else {
-                    ui.label(notes);
+                    draw_notes(ui, &notes);
                 }
             });
         });
-        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
         match state {
             State::Downloading { done, total, .. } => {
                 let frac = if *total > 0 { (*done as f32 / *total as f32).clamp(0.0, 1.0) } else { 0.0 };
@@ -123,7 +189,7 @@ impl App {
         if act.install {
             update::install_now(self.shared.clone());
         }
-        if act.page {
+        if act.page || act.notes {
             ctx.open_url(egui::OpenUrl::new_tab(&release.page));
         }
         if act.skip {
@@ -195,6 +261,34 @@ mod tests {
         }
         assert_eq!(act, Act::default(), "nothing is chosen without a click");
         shapes
+    }
+
+    /// Size of the window for these notes on a screen of this size.
+    fn window_size(notes: &str, screen: egui::Vec2) -> egui::Vec2 {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)), ..Default::default() };
+        let rel = Release { notes: notes.into(), ..(*release()).clone() };
+        for _ in 0..8 {
+            ctx.run(raw.clone(), |ctx| {
+                update_window(ctx, &State::Available(Arc::new(rel.clone())), &rel);
+            });
+        }
+        ctx.memory(|m| m.area_rect(egui::Id::new("update"))).expect("window").size()
+    }
+
+    #[test]
+    fn update_window_is_wide_and_only_as_tall_as_its_notes() {
+        let long = "## 1.7.0\n\n### Added\n- **Something.** A long line that has to wrap around because it says a lot about what changed in this version\n".repeat(40);
+        let (short_w, short_h) = {
+            let s = window_size("## 1.7.0\n\n### Added\n- **One** thing\n", vec2(1000.0, 800.0));
+            (s.x, s.y)
+        };
+        let tall = window_size(&long, vec2(1000.0, 800.0));
+        assert!(short_w >= 580.0, "wide enough for the notes: {short_w}");
+        assert!(short_h < 400.0, "short notes don't leave an empty box: {short_h}");
+        assert!(tall.y > 600.0 && tall.y < 800.0, "long notes use most of the window and scroll: {}", tall.y);
+        assert!(window_size(&long, vec2(1000.0, 500.0)).y < 500.0, "never taller than the window");
+        assert!(window_size(&long, vec2(400.0, 700.0)).x < 400.0, "never wider than the window");
     }
 
     #[test]

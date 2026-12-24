@@ -341,29 +341,93 @@ pub fn install_now(st: Arc<Shared>) {
 
 // ------------------------------------------------------------ notes
 
-/// Release notes (Markdown) as plain lines for the window.
-pub fn plain_notes(md: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
-    for raw in md.lines() {
-        let line = raw.trim_end().replace("**", "").replace('`', "");
-        let t = line.trim_start();
-        let text = if t.starts_with('#') {
-            t.trim_start_matches('#').trim().to_string()
-        } else if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
-            let indent = line.len() - t.len();
-            format!("{}• {}", " ".repeat(indent.min(8)), rest)
-        } else {
-            line
-        };
-        if text.trim().is_empty() && out.last().is_none_or(|l| l.is_empty()) {
-            continue; // no leading or doubled blank lines
+/// A piece of a line of release notes.
+#[derive(Debug, PartialEq, Clone)]
+pub enum Span {
+    Plain(String),
+    /// `**bold**`
+    Bold(String),
+    /// a backtick-quoted word
+    Code(String),
+}
+
+/// One line of release notes, with what the window needs to draw it.
+#[derive(Debug, PartialEq)]
+pub enum Note {
+    /// `### Added`: a section.
+    Heading(String),
+    /// A bullet; the level is how far it is indented (0, 1, 2 ...).
+    Bullet(usize, Vec<Span>),
+    Text(Vec<Span>),
+    /// An empty line (never first, last or doubled).
+    Gap,
+}
+
+/// Inline formatting of a line: `**bold**` and `code`.
+fn spans(s: &str) -> Vec<Span> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    let mut plain = String::new();
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix("**") {
+            if let Some(end) = r.find("**") {
+                if !plain.is_empty() {
+                    out.push(Span::Plain(std::mem::take(&mut plain)));
+                }
+                out.push(Span::Bold(r[..end].to_string()));
+                rest = &r[end + 2..];
+                continue;
+            }
+        } else if let Some(r) = rest.strip_prefix('`') {
+            if let Some(end) = r.find('`') {
+                if !plain.is_empty() {
+                    out.push(Span::Plain(std::mem::take(&mut plain)));
+                }
+                out.push(Span::Code(r[..end].to_string()));
+                rest = &r[end + 1..];
+                continue;
+            }
         }
-        out.push(text.trim_end().to_string());
+        let c = rest.chars().next().unwrap();
+        plain.push(c);
+        rest = &rest[c.len_utf8()..];
     }
-    while out.last().is_some_and(|l| l.is_empty()) {
+    if !plain.is_empty() {
+        out.push(Span::Plain(plain));
+    }
+    out
+}
+
+/// Release notes (Markdown) as lines for the window. The version heading is left out: the window says it already.
+pub fn notes(md: &str) -> Vec<Note> {
+    let mut out: Vec<Note> = Vec::new();
+    for raw in md.lines() {
+        let line = raw.trim_end().replace('\t', "    ");
+        let t = line.trim_start();
+        let note = if t.is_empty() {
+            if out.is_empty() || matches!(out.last(), Some(Note::Gap)) {
+                continue; // no leading or doubled blank lines
+            }
+            Note::Gap
+        } else if t.starts_with('#') {
+            let level = t.chars().take_while(|c| *c == '#').count();
+            let title = t.trim_start_matches('#').trim();
+            let is_version = title.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit());
+            if level <= 2 && is_version {
+                continue;
+            }
+            Note::Heading(title.replace("**", "").replace('`', ""))
+        } else if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            Note::Bullet(((line.len() - t.len()) / 2).min(3), spans(rest))
+        } else {
+            Note::Text(spans(t))
+        };
+        out.push(note);
+    }
+    while matches!(out.last(), Some(Note::Gap)) {
         out.pop();
     }
-    out.join("\n")
+    out
 }
 
 #[cfg(test)]
@@ -448,9 +512,24 @@ mod tests {
     }
 
     #[test]
-    fn notes_become_plain_lines() {
-        let md = "\n## What's new\n\n**Added**\n- A `thing`\n  - nested\n\n\n### Fixed\n* Another\n";
-        assert_eq!(plain_notes(md), "What's new\n\nAdded\n• A thing\n  • nested\n\nFixed\n• Another");
+    fn notes_keep_their_structure() {
+        use Note::*;
+        use Span::*;
+        let md = "\n## 1.7.0\n\n### Added\n- **Sorting.** On the `phone`\n  - nested\n\n\n### Fixed\n* Another\n\n";
+        assert_eq!(
+            notes(md),
+            vec![
+                Heading("Added".into()),
+                Bullet(0, vec![Bold("Sorting.".into()), Plain(" On the ".into()), Code("phone".into())]),
+                Bullet(1, vec![Plain("nested".into())]),
+                Gap,
+                Heading("Fixed".into()),
+                Bullet(0, vec![Plain("Another".into())]),
+            ]
+        );
+        // An unclosed marker is just text; other headings stay.
+        assert_eq!(notes("## Highlights\nsome **text"), vec![Heading("Highlights".into()), Text(vec![Plain("some **text".into())])]);
+        assert!(notes("").is_empty());
     }
 
     /// Serve `body` once over plain HTTP on a local port.
