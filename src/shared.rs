@@ -443,6 +443,9 @@ pub struct Shared {
     /// An import is waiting for the password of an archive; the window answers.
     pub password_ask: Mutex<PasswordAsk>,
     password_cv: Condvar,
+    /// Held while one archive is being asked about: the question has one slot, so askers (a media import and a
+    /// game scan, say) take turns.
+    password_turn: Mutex<()>,
     /// Bumped on every index change; the UI reloads when it differs.
     pub index_version: AtomicU64,
     /// Mounted game containers by game id.
@@ -477,6 +480,7 @@ impl Shared {
             progress: Mutex::new(None),
             password_ask: Mutex::new(PasswordAsk::default()),
             password_cv: Condvar::new(),
+            password_turn: Mutex::new(()),
             index_version: AtomicU64::new(0),
             mounts: Mutex::new(HashMap::new()),
             game_msgs: Mutex::new(Vec::new()),
@@ -515,6 +519,7 @@ impl Shared {
     /// Ask the user for an archive's password. Blocks until they answer; None = skip the archive
     /// (also when there is no window to ask in).
     pub fn ask_password(&self, archive: &str, wrong: bool) -> Option<String> {
+        let _turn = self.password_turn.lock().unwrap();
         let mut g = self.password_ask.lock().unwrap();
         *g = PasswordAsk { archive: Some(archive.to_string()), wrong, answer: None };
         self.notify();

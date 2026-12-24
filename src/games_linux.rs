@@ -49,7 +49,10 @@ impl VeraCrypt {
 
 const UNAVAILABLE: &str = "Games are only available on Windows";
 
-pub fn scan(_: &Path) -> Result<Scan> {
+/// How to ask for an archive's password (see `games.rs`).
+pub type AskPassword<'a> = &'a mut dyn FnMut(&str, bool) -> Option<String>;
+
+pub fn scan_asking(_: &Path, _: AskPassword) -> Result<Scan> {
     bail!(UNAVAILABLE)
 }
 
@@ -83,7 +86,7 @@ pub fn children(_: &Path) -> Result<Vec<PathBuf>> {
     bail!(UNAVAILABLE)
 }
 
-pub fn discover(_: &[PathBuf], _: impl FnMut(Found) -> bool) {}
+pub fn discover(_: &[PathBuf], _: AskPassword, _: impl FnMut(Found) -> bool) {}
 
 pub fn add_many(st: Arc<Shared>, _: Arc<Session>, _: Vec<Job>, _: bool) {
     st.importing.store(false, std::sync::atomic::Ordering::SeqCst);

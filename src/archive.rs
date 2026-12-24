@@ -191,30 +191,39 @@ pub fn list(path: &Path, password: Option<&str>) -> Result<Vec<Entry>> {
             }
         }
     }
-    // Encrypted content: make sure the password fits by reading one entry (the smallest, or for
-    // solid formats the first, which is the cheapest to reach).
-    if out.iter().any(|e| e.encrypted) {
-        if password.is_none() {
-            return Err(need_password(false));
-        }
-        let probe = if fmt == Format::Zip { out.iter().filter(|e| e.encrypted).min_by_key(|e| e.size) } else { out.iter().find(|e| e.encrypted) };
-        if let Some(probe) = probe.cloned() {
-            let mut bad = false;
-            let r = for_each(path, std::slice::from_ref(&probe), &std::env::temp_dir(), password, |_, r| {
-                bad = match r {
-                    Ok(reader) => std::io::copy(reader, &mut std::io::sink()).is_err(),
-                    Err(_) => true,
-                };
-            });
-            match r {
-                Err(e) if password_error(&e).is_some() => return Err(e),
-                Err(_) => {}
-                Ok(()) if bad => return Err(need_password(true)),
-                Ok(()) => {}
-            }
-        }
-    }
+    check_password(path, fmt, &out, password)?;
     Ok(out)
+}
+
+/// How many of the first encrypted entries of a RAR or 7z to pick the cheapest one from, to check a password with.
+const PROBE_WINDOW: usize = 16;
+
+/// Some entries are encrypted: make sure the password fits by reading one of them. In a ZIP every entry stands
+/// alone, so the smallest does. A RAR or 7z may be solid, where what comes first is the cheapest to reach: the
+/// smallest of the first few. (A game's first file can be gigabytes, and it is read out to nowhere.)
+fn check_password(path: &Path, fmt: Format, entries: &[Entry], password: Option<&str>) -> Result<()> {
+    let mut encrypted = entries.iter().filter(|e| e.encrypted).peekable();
+    if encrypted.peek().is_none() {
+        return Ok(());
+    }
+    if password.is_none() {
+        return Err(need_password(false));
+    }
+    let probe = if fmt == Format::Zip { encrypted.min_by_key(|e| e.size) } else { encrypted.take(PROBE_WINDOW).min_by_key(|e| e.size) };
+    let Some(probe) = probe.cloned() else { return Ok(()) };
+    let mut bad = false;
+    let r = for_each(path, std::slice::from_ref(&probe), &std::env::temp_dir(), password, |_, r| {
+        bad = match r {
+            Ok(reader) => std::io::copy(reader, &mut std::io::sink()).is_err(),
+            Err(_) => true,
+        };
+    });
+    match r {
+        Err(e) if password_error(&e).is_some() => Err(e),
+        Err(_) => Ok(()),
+        Ok(()) if bad => Err(need_password(true)),
+        Ok(()) => Ok(()),
+    }
 }
 
 /// Hands each media entry's data to `f(entry, reader)`. `f` returns Err to record a failure and go on.
@@ -287,6 +296,10 @@ pub fn for_each(
                             break;
                         }
                     }
+                }
+                // Everything asked for is done: don't unpack the rest of a (solid) archive for nothing.
+                if wanted.is_empty() {
+                    break;
                 }
             }
             for e in wanted.into_values() {
@@ -383,64 +396,77 @@ fn safe_rel(inner: &str) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
-/// Every file in the archive: (path inside the archive, safe relative path, size).
+/// An encrypted file, for `check_password`.
 #[cfg_attr(not(windows), allow(dead_code))] // games
-pub fn list_all(path: &Path) -> Result<Vec<(String, PathBuf, u64)>> {
+fn sealed_entry(index: usize, inner: &str, size: u64) -> Entry {
+    Entry { index, path: inner.to_string(), name: inner.rsplit(['/', '\\']).next().unwrap_or(inner).to_string(), size, encrypted: true }
+}
+
+/// Every file in the archive: (path inside the archive, safe relative path, size). Password-protected:
+/// `PasswordError` if `password` is missing or wrong.
+#[cfg_attr(not(windows), allow(dead_code))] // games
+pub fn list_all(path: &Path, password: Option<&str>) -> Result<Vec<(String, PathBuf, u64)>> {
+    let fmt = format(path).ok_or_else(|| anyhow!("not a ZIP, RAR or 7z"))?;
+    let have_pw = password.is_some();
     let mut out = Vec::new();
-    match format(path).ok_or_else(|| anyhow!("not a ZIP, RAR or 7z"))? {
+    let mut sealed = Vec::new();
+    match fmt {
         Format::Zip => {
             let mut zip = zip::ZipArchive::new(File::open(path)?).context("not a valid ZIP")?;
             for i in 0..zip.len() {
-                let e = zip.by_index_raw(i).map_err(|e| zip_error(e, false))?;
+                let e = zip.by_index_raw(i).map_err(|e| zip_error(e, have_pw))?;
                 if e.is_dir() {
                     continue;
                 }
-                if e.encrypted() {
-                    return Err(anyhow!("The archive is password-protected"));
-                }
-                let inner = e.name().map(|s| s.to_string()).map_err(|e| zip_error(e, false))?;
+                let inner = e.name().map(|s| s.to_string()).map_err(|e| zip_error(e, have_pw))?;
                 if let Some(rel) = safe_rel(&inner) {
+                    if e.encrypted() {
+                        sealed.push(sealed_entry(i, &inner, e.size()));
+                    }
                     out.push((inner, rel, e.size()));
                 }
             }
         }
         Format::Rar => {
-            let listing = unrar::Archive::new(path).open_for_listing().map_err(|e| anyhow!("not a valid RAR ({e})"))?;
-            for h in listing {
-                let h = h.map_err(|e| anyhow!("RAR read error ({e})"))?;
+            let listing = rar_archive(path, password).open_for_listing().map_err(|e| rar_error(e, have_pw, "not a valid RAR"))?;
+            for (i, h) in listing.enumerate() {
+                let h = h.map_err(|e| rar_error(e, have_pw, "RAR read error"))?;
                 if !h.is_file() {
                     continue;
                 }
-                if h.is_encrypted() {
-                    return Err(anyhow!("The archive is password-protected"));
-                }
                 let inner = h.filename.to_string_lossy().to_string();
                 if let Some(rel) = safe_rel(&inner) {
+                    if h.is_encrypted() {
+                        sealed.push(sealed_entry(i, &inner, h.unpacked_size));
+                    }
                     out.push((inner, rel, h.unpacked_size));
                 }
             }
         }
         Format::SevenZ => {
-            let a = sevenz_rust2::Archive::open(path).map_err(|e| sz_error(e, false))?;
+            let a = sevenz_rust2::Archive::open_with_password(path, &sz_password(password)).map_err(|e| sz_error(e, have_pw))?;
             for (i, e) in a.files.iter().enumerate() {
                 if e.is_directory() || e.is_anti_item() || !e.has_stream() {
                     continue;
                 }
-                if sz_encrypted(&a, i) {
-                    return Err(anyhow!("The archive is password-protected"));
-                }
                 if let Some(rel) = safe_rel(e.name()) {
+                    if sz_encrypted(&a, i) {
+                        sealed.push(sealed_entry(i, e.name(), e.size()));
+                    }
                     out.push((e.name().to_string(), rel, e.size()));
                 }
             }
         }
     }
+    check_password(path, fmt, &sealed, password)?;
     Ok(out)
 }
 
 /// Extract the listed files (inner path → destination file). `progress(i, bytes)` while writing file i.
+/// `password` opens an encrypted archive (`list_all` has checked that it fits).
 #[cfg_attr(not(windows), allow(dead_code))] // games
-pub fn extract(path: &Path, files: &[(String, PathBuf)], progress: &mut dyn FnMut(usize, u64)) -> Result<()> {
+pub fn extract(path: &Path, files: &[(String, PathBuf)], password: Option<&str>, progress: &mut dyn FnMut(usize, u64)) -> Result<()> {
+    let have_pw = password.is_some();
     let index: std::collections::HashMap<&str, usize> = files.iter().enumerate().map(|(i, (inner, _))| (inner.as_str(), i)).collect();
     let mut done = vec![false; files.len()];
     match format(path).ok_or_else(|| anyhow!("not a ZIP, RAR or 7z"))? {
@@ -448,8 +474,15 @@ pub fn extract(path: &Path, files: &[(String, PathBuf)], progress: &mut dyn FnMu
             let mut zip = zip::ZipArchive::new(File::open(path)?).context("not a valid ZIP")?;
             let mut buf = vec![0u8; 4 << 20];
             for n in 0..zip.len() {
-                let mut e = zip.by_index(n).map_err(|e| zip_error(e, false))?;
-                let Some(&i) = e.name().ok().and_then(|name| index.get(name.as_ref() as &str)) else { continue };
+                // What isn't wanted is passed over without being opened: an encrypted one would need the password.
+                let wanted = zip.by_index_raw(n).map_err(|e| zip_error(e, have_pw))?.name().ok().and_then(|name| index.get(name.as_ref() as &str).copied());
+                let Some(i) = wanted else { continue };
+                // A password given for an entry that isn't encrypted is ignored by the zip crate.
+                let opened = match password {
+                    Some(pw) => zip.by_index_decrypt(n, pw.as_bytes()),
+                    None => zip.by_index(n),
+                };
+                let mut e = opened.map_err(|e| zip_error(e, have_pw))?;
                 let dst = &files[i].1;
                 if let Some(dir) = dst.parent() {
                     fs::create_dir_all(dir)?;
@@ -470,8 +503,8 @@ pub fn extract(path: &Path, files: &[(String, PathBuf)], progress: &mut dyn FnMu
             }
         }
         Format::Rar => {
-            let mut arc = unrar::Archive::new(path).open_for_processing().map_err(|e| anyhow!("can't open RAR ({e})"))?;
-            while let Some(h) = arc.read_header().map_err(|e| anyhow!("RAR read error ({e})"))? {
+            let mut arc = rar_archive(path, password).open_for_processing().map_err(|e| rar_error(e, have_pw, "can't open RAR"))?;
+            while let Some(h) = arc.read_header().map_err(|e| rar_error(e, have_pw, "RAR read error"))? {
                 let inner = h.entry().filename.to_string_lossy().to_string();
                 let size = h.entry().unpacked_size;
                 arc = match index.get(inner.as_str()) {
@@ -481,17 +514,17 @@ pub fn extract(path: &Path, files: &[(String, PathBuf)], progress: &mut dyn FnMu
                             fs::create_dir_all(dir)?;
                         }
                         progress(i, 0);
-                        let next = h.extract_to(dst).map_err(|e| anyhow!("extract failed: {inner} ({e})"))?;
+                        let next = h.extract_to(dst).map_err(|e| rar_error(e, have_pw, &format!("extract failed: {inner}")))?;
                         progress(i, size);
                         done[i] = true;
                         next
                     }
-                    _ => h.skip().map_err(|e| anyhow!("RAR read error ({e})"))?,
+                    _ => h.skip().map_err(|e| rar_error(e, have_pw, "RAR read error"))?,
                 };
             }
         }
         Format::SevenZ => {
-            let mut reader = sevenz_rust2::ArchiveReader::open(path, Password::empty()).map_err(|e| sz_error(e, false))?;
+            let mut reader = sevenz_rust2::ArchiveReader::open(path, sz_password(password)).map_err(|e| sz_error(e, have_pw))?;
             let mut buf = vec![0u8; 4 << 20];
             reader
                 .for_each_entries(|entry, data| {
@@ -518,7 +551,7 @@ pub fn extract(path: &Path, files: &[(String, PathBuf)], progress: &mut dyn FnMu
                     done[i] = true;
                     Ok(true)
                 })
-                .map_err(|e| sz_error(e, false))?;
+                .map_err(|e| sz_error(e, have_pw))?;
         }
     }
     if let Some(i) = done.iter().position(|d| !d) {
@@ -568,6 +601,48 @@ mod tests {
         })
         .unwrap();
         assert_eq!(got, "jpeg-a");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A RAR hands over every media entry (the file after the last one doesn't matter), also with a password.
+    /// WinRAR makes the archives, when it is installed.
+    #[test]
+    fn rar_media_arrives_complete_also_when_encrypted() {
+        let rar_exe = Path::new(r"C:\Program Files\WinRAR\Rar.exe");
+        if !rar_exe.exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("dpv-rar-{}", crate::crypto::random_id()));
+        let src = dir.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.jpg"), b"jpeg-a").unwrap();
+        fs::write(src.join("b.mp4"), b"video-b").unwrap();
+        fs::write(src.join("notes.txt"), b"after the media").unwrap();
+        for pw in [None, Some("secret")] {
+            let path = dir.join(format!("{}.rar", pw.unwrap_or("plain")));
+            let mut cmd = std::process::Command::new(rar_exe);
+            cmd.args(["a", "-r", "-ep1", "-idq"]);
+            if let Some(pw) = pw {
+                cmd.arg(format!("-p{pw}"));
+            }
+            assert!(cmd.arg(&path).arg(&src).status().unwrap().success());
+
+            let entries = list(&path, pw).unwrap();
+            let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+            assert_eq!(names, vec!["a.jpg", "b.mp4"]);
+            let mut got = Vec::new();
+            for_each(&path, &entries, &dir, pw, |e, r| {
+                let mut s = String::new();
+                r.unwrap().read_to_string(&mut s).unwrap();
+                got.push((e.name.clone(), s));
+            })
+            .unwrap();
+            assert_eq!(got, vec![("a.jpg".into(), "jpeg-a".into()), ("b.mp4".into(), "video-b".into())]);
+            if pw.is_some() {
+                assert!(!password_error(&list(&path, None).unwrap_err()).unwrap().wrong);
+                assert!(password_error(&list(&path, Some("nope")).unwrap_err()).unwrap().wrong);
+            }
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -95,7 +95,8 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let (st, expect) = (self.shared.clone(), items.len());
         std::thread::spawn(move || {
-            games::discover(&items, |found| {
+            // An encrypted archive stops here until the window has its password (or it is skipped).
+            games::discover(&items, &mut |name, wrong| st.ask_password(name, wrong), |found| {
                 let open = tx.send(found).is_ok();
                 st.notify();
                 open
@@ -116,7 +117,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let st = self.shared.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(games::scan(&dir).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(games::scan_asking(&dir, &mut |name, wrong| st.ask_password(name, wrong)).map_err(|e| format!("{e:#}")));
             st.notify();
         });
         self.game_dialog = Some(GameDialog::Scanning(rx));
@@ -1087,7 +1088,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("Empty")).unwrap();
 
         let (tx, rx) = mpsc::channel();
-        games::discover(&games::children(&dir).unwrap(), |f| tx.send(f).is_ok());
+        games::discover(&games::children(&dir).unwrap(), &mut |_, _| None, |f| tx.send(f).is_ok());
         let mut b = bulk(rx);
         let existing = HashSet::from(["old game".to_string()]);
 

@@ -119,7 +119,7 @@ On Windows, *Update now* downloads `dpersonal-setup.exe`, verifies its SHA-256 a
 ## Getting started
 
 1. **Create the library.** On first start, pick a folder. An existing standalone vault can be moved into it.
-2. **Add media.** **+ Add → Files…** or **Folder…**, or drag and drop. A folder becomes an album and its subfolders become albums too. A ZIP or RAR becomes one album named after the archive (multi-part RAR: pick `.part1.rar`; encrypted archives aren't supported).
+2. **Add media.** **+ Add → Files…** or **Folder…**, or drag and drop. A folder becomes an album and its subfolders become albums too. A ZIP, RAR or 7z becomes one album named after the archive (multi-part RAR: pick `.part1.rar`). A password-protected one asks for its password first.
 3. **Unlock the private vault.** Click the **DPersonal** title 5 times and enter the **Master password**. The first time, this sets it and creates the vault. Tabs **Library | Private | Games** appear. The padlock (**Lock**) closes it again, and so does auto-lock.
 
 ## Features
@@ -153,6 +153,8 @@ flowchart LR
 ```
 
 Each game gets its own container inside the private vault, with a password derived from the vault key. Creating one asks for admin once. **Open files** mounts it for browsing and **Stop** unmounts it. Locking or closing the app force-unmounts everything, and auto-lock waits while a game drive is mounted. Games may share a drive letter, since it only has to be free while that game is mounted; two games on the same letter can't run at the same time.
+
+A game archive can have a password too (ZIP, RAR or 7z, with or without encrypted file names): you are asked for it when the archive is opened, and a wrong one is caught before anything is created. When several archives are added together, the password that opened the previous one is tried on the next before asking again.
 
 To add many at once, use **+ Add → Many games from a folder…** (every subfolder and ZIP/RAR/7z in the folder you pick is a game), **Several ZIP / RAR / 7z…**, or drop several folders or archives on the Games tab. You review what was found (names, main exe, what to skip, tags for all of them) and the games are added one after the other, with an admin prompt for each. A game that fails doesn't stop the rest.
 

@@ -191,6 +191,9 @@ impl App {
             }
         };
         let mut answer: Option<Option<String>> = None;
+        // Something else (the games' review dialog) may be open and clicked on: the question must stay in front,
+        // since the scan or import waits for the answer.
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("archive_password")));
         modal(ctx, "archive_password", 380.0, |ui| {
             modal_title(ui, "Password needed");
             ui.label(RichText::new(truncate(&name, 44)).color(MUTED));

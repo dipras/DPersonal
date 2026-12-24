@@ -368,18 +368,72 @@ pub struct Scan {
     pub exes: Vec<String>,
     /// From a ZIP/RAR (`root` is the archive): the path inside the archive for each of `files`.
     pub archive: Option<Vec<String>>,
+    /// The password that opened the archive, kept for extracting it.
+    pub password: Option<ArchivePw>,
 }
 
 impl Scan {
     pub fn is_archive(&self) -> bool {
         self.archive.is_some()
     }
+
+    fn password(&self) -> Option<&str> {
+        self.password.as_ref().map(|p| p.0.as_str())
+    }
 }
 
-/// A game folder, or a ZIP/RAR with the game inside.
-pub fn scan(root: &Path) -> Result<Scan> {
+/// An archive's password. It lives in memory only, is wiped when dropped and never shows up in a `{:?}`.
+#[derive(Clone)]
+pub struct ArchivePw(Zeroizing<String>);
+
+impl ArchivePw {
+    fn new(pw: &str) -> Self {
+        Self(Zeroizing::new(pw.to_string()))
+    }
+}
+
+impl std::fmt::Debug for ArchivePw {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ArchivePw(..)")
+    }
+}
+
+/// How to ask for the password of an archive that has one: its file name, and whether the last try didn't fit.
+/// `Some(password)`, or `None` to leave the archive out.
+pub type AskPassword<'a> = &'a mut dyn FnMut(&str, bool) -> Option<String>;
+
+/// Like `scan`, and an archive that needs a password asks for it. Whatever opens it is in the result.
+pub fn scan_asking(root: &Path, ask: AskPassword) -> Result<Scan> {
+    scan_with(root, None, ask)
+}
+
+/// `first` is tried before anyone is asked (the password that opened the last archive of a batch).
+fn scan_with(root: &Path, first: Option<&str>, ask: AskPassword) -> Result<Scan> {
+    let mut pw = first.map(|p| Zeroizing::new(p.to_string()));
+    // The password in use was typed for this archive, not carried over.
+    let mut typed = false;
+    loop {
+        let err = match scan(root, pw.as_deref().map(String::as_str)) {
+            Ok(s) => return Ok(s),
+            Err(e) => e,
+        };
+        let Some(wrong) = crate::archive::password_error(&err).map(|pe| pe.wrong) else { return Err(err) };
+        let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        match ask(&name, wrong && typed) {
+            Some(p) => {
+                pw = Some(Zeroizing::new(p));
+                typed = true;
+            }
+            None => bail!("No password given"),
+        }
+    }
+}
+
+/// A game folder, or a ZIP/RAR/7z with the game inside. `password` is for an encrypted archive: without it
+/// (or with one that doesn't fit) the error is a `archive::PasswordError`.
+pub fn scan(root: &Path, password: Option<&str>) -> Result<Scan> {
     if root.is_file() {
-        return scan_archive(root);
+        return scan_archive(root, password);
     }
     let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Game".into());
     let (mut dirs, mut files, mut total) = (Vec::new(), Vec::new(), 0u64);
@@ -408,14 +462,14 @@ pub fn scan(root: &Path) -> Result<Scan> {
     if exes.is_empty() {
         bail!("No .exe found in the folder");
     }
-    Ok(Scan { root: root.to_path_buf(), name, dirs, files, total, exes, archive: None })
+    Ok(Scan { root: root.to_path_buf(), name, dirs, files, total, exes, archive: None, password: None })
 }
 
-fn scan_archive(path: &Path) -> Result<Scan> {
+fn scan_archive(path: &Path, password: Option<&str>) -> Result<Scan> {
     if crate::archive::format(path).is_none() {
         bail!("Pick a game folder, or a .zip / .rar");
     }
-    let mut list = crate::archive::list_all(path)?;
+    let mut list = crate::archive::list_all(path, password)?;
     if list.is_empty() {
         bail!("The archive is empty");
     }
@@ -439,7 +493,7 @@ fn scan_archive(path: &Path) -> Result<Scan> {
         bail!("No .exe found in the archive");
     }
     let archive = Some(list.into_iter().map(|(inner, _, _)| inner).collect());
-    Ok(Scan { root: path.to_path_buf(), name, dirs, files, total, exes, archive })
+    Ok(Scan { root: path.to_path_buf(), name, dirs, files, total, exes, archive, password: password.map(ArchivePw::new) })
 }
 
 // ------------------------------------------------------------ several games at once
@@ -472,10 +526,18 @@ pub fn children(parent: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Scan each path as one game, one after the other. `each` gets the result as soon as it is ready and says whether to go on.
-pub fn discover(paths: &[PathBuf], mut each: impl FnMut(Found) -> bool) {
+/// An encrypted archive asks `ask` for its password; the one that opened the previous archive is tried first, since
+/// a folder of games usually shares one.
+pub fn discover(paths: &[PathBuf], ask: AskPassword, mut each: impl FnMut(Found) -> bool) {
+    let mut last: Option<ArchivePw> = None;
     for p in paths {
-        let found = match scan(p) {
-            Ok(s) => Found::Game(s),
+        let found = match scan_with(p, last.as_ref().map(|l| l.0.as_str()), ask) {
+            Ok(s) => {
+                if s.password.is_some() {
+                    last = s.password.clone();
+                }
+                Found::Game(s)
+            }
             Err(e) => Found::Skipped { name: item_name(p), why: format!("{e:#}") },
         };
         if !each(found) {
@@ -776,7 +838,7 @@ fn extract_in(st: &Shared, sess: &Arc<Session>, scan: &Scan, inner: &[String], d
     let files: Vec<(String, PathBuf)> = inner.iter().cloned().zip(scan.files.iter().map(|(rel, _)| dst.join(rel))).collect();
     let mut cur = usize::MAX;
     let mut locked = false;
-    crate::archive::extract(&scan.root, &files, &mut |i, n| {
+    crate::archive::extract(&scan.root, &files, scan.password(), &mut |i, n| {
         if i != cur {
             if cur != usize::MAX {
                 let done = scan.files[cur].1;
@@ -1060,7 +1122,7 @@ mod tests {
             archives.push(rar_path);
         }
         for a in archives {
-            let s = scan(&a).unwrap();
+            let s = scan(&a, None).unwrap();
             assert!(s.is_archive());
             assert_eq!(s.exes[0], "CoolGame.exe", "{}", a.display());
             assert_eq!(s.total, 73_010);
@@ -1068,11 +1130,165 @@ mod tests {
             let out = dir.join(format!("out-{}", crypto::random_id()));
             let files: Vec<(String, PathBuf)> =
                 s.archive.clone().unwrap().into_iter().zip(s.files.iter().map(|(r, _)| out.join(r))).collect();
-            crate::archive::extract(&a, &files, &mut |_, _| {}).unwrap();
+            crate::archive::extract(&a, &files, None, &mut |_, _| {}).unwrap();
             assert_eq!(fs::read(out.join("data").join("level.pak")).unwrap(), vec![3u8; 70_000]);
             assert_eq!(fs::read(out.join("CoolGame.exe")).unwrap().len(), 3000);
         }
-        assert!(crate::archive::list_all(Path::new("x.txt")).is_err());
+        assert!(crate::archive::list_all(Path::new("x.txt"), None).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A tiny game as a ZIP, encrypted when `pw` is given.
+    fn game_zip(path: &Path, pw: Option<&'static str>) {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(File::create(path).unwrap());
+        let opts = match pw {
+            Some(pw) => zip::write::SimpleFileOptions::default().with_aes_encryption(zip::AesMode::Aes256, pw),
+            None => zip::write::SimpleFileOptions::default(),
+        };
+        for (rel, len, fill) in [("Game.exe", 3000usize, 1u8), ("data/level.pak", 70_000, 3)] {
+            w.start_file(rel, opts).unwrap();
+            w.write_all(&vec![fill; len]).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    /// Some(whether the password was wrong) when the error is about a password.
+    fn password_wrong(e: &anyhow::Error) -> Option<bool> {
+        crate::archive::password_error(e).map(|p| p.wrong)
+    }
+
+    /// Extract everything `s` lists into `out`, with the password the scan kept.
+    fn extract_all(s: &Scan, out: &Path) -> Result<()> {
+        let files: Vec<(String, PathBuf)> = s.archive.clone().unwrap().into_iter().zip(s.files.iter().map(|(r, _)| out.join(r))).collect();
+        crate::archive::extract(&s.root, &files, s.password(), &mut |_, _| {})
+    }
+
+    #[test]
+    fn encrypted_zip_needs_its_password_to_scan_and_extract() {
+        let dir = std::env::temp_dir().join(format!("dpv-gpw-{}", crypto::random_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Secret Game.zip");
+        game_zip(&path, Some("hunter2"));
+
+        assert_eq!(password_wrong(&scan(&path, None).unwrap_err()), Some(false));
+        assert_eq!(password_wrong(&scan(&path, Some("nope")).unwrap_err()), Some(true));
+        let s = scan(&path, Some("hunter2")).unwrap();
+        assert_eq!((s.exes[0].as_str(), s.total), ("Game.exe", 73_000));
+        assert!(!format!("{s:?}").contains("hunter2"), "the password stays out of debug output");
+
+        let out = dir.join("out");
+        extract_all(&s, &out).unwrap();
+        assert_eq!(fs::read(out.join("data").join("level.pak")).unwrap(), vec![3u8; 70_000]);
+        assert_eq!(fs::read(out.join("Game.exe")).unwrap(), vec![1u8; 3000]);
+
+        // Without the password, extracting says so instead of writing garbage.
+        let files: Vec<(String, PathBuf)> = vec![("Game.exe".into(), dir.join("nope.exe"))];
+        let e = crate::archive::extract(&path, &files, None, &mut |_, _| {}).unwrap_err();
+        assert_eq!(password_wrong(&e), Some(false));
+        assert!(!dir.join("nope.exe").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scan_asking_retries_until_the_password_fits_or_is_skipped() {
+        let dir = std::env::temp_dir().join(format!("dpv-gask-{}", crypto::random_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (secret, plain) = (dir.join("Secret Game.zip"), dir.join("Plain Game.zip"));
+        game_zip(&secret, Some("hunter2"));
+        game_zip(&plain, None);
+
+        // A wrong try comes back as "wrong" on the next question.
+        let mut asked = Vec::new();
+        let mut answers = vec!["hunter2", "nope"]; // taken from the back
+        let s = scan_asking(&secret, &mut |name, wrong| {
+            asked.push((name.to_string(), wrong));
+            answers.pop().map(String::from)
+        })
+        .unwrap();
+        assert!(s.password.is_some());
+        assert_eq!(asked, [("Secret Game.zip".to_string(), false), ("Secret Game.zip".to_string(), true)]);
+
+        // Skipping gives the archive up; one that needs nothing is never asked about.
+        let e = scan_asking(&secret, &mut |_, _| None).unwrap_err();
+        assert_eq!(format!("{e:#}"), "No password given");
+        assert!(scan_asking(&plain, &mut |_, _| panic!("asked about an archive with no password")).is_ok());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn discover_tries_the_last_password_before_asking_again() {
+        let dir = std::env::temp_dir().join(format!("dpv-gmany-{}", crypto::random_id()));
+        fs::create_dir_all(&dir).unwrap();
+        game_zip(&dir.join("A.zip"), Some("hunter2"));
+        game_zip(&dir.join("B.zip"), Some("hunter2"));
+        game_zip(&dir.join("C.zip"), Some("other"));
+        game_zip(&dir.join("D.zip"), None);
+        let paths: Vec<PathBuf> = ["A", "B", "C", "D"].iter().map(|n| dir.join(format!("{n}.zip"))).collect();
+
+        let mut asked = Vec::new();
+        let mut got = Vec::new();
+        discover(
+            &paths,
+            &mut |name, wrong| {
+                asked.push((name.to_string(), wrong));
+                Some(if name == "A.zip" { "hunter2" } else { "other" }.to_string())
+            },
+            |f| {
+                got.push(f);
+                true
+            },
+        );
+        // B opens with A's password, C doesn't and is asked (nothing was typed for it yet, so not "wrong"),
+        // D has no password at all.
+        assert_eq!(asked, [("A.zip".to_string(), false), ("C.zip".to_string(), false)]);
+        assert_eq!(got.len(), 4);
+        assert!(got.iter().all(|f| matches!(f, Found::Game(_))), "{got:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Real RAR and 7z archives, made with WinRAR / 7-Zip when they are installed.
+    #[test]
+    fn encrypted_rar_and_7z_open_with_their_password() {
+        let (rar_exe, sz_exe) = (Path::new(r"C:\Program Files\WinRAR\Rar.exe"), Path::new(r"C:\Program Files\7-Zip\7z.exe"));
+        let dir = std::env::temp_dir().join(format!("dpv-gpw2-{}", crypto::random_id()));
+        let src = dir.join("src").join("Cool Game");
+        fs::create_dir_all(src.join("data")).unwrap();
+        fs::write(src.join("CoolGame.exe"), vec![1u8; 3000]).unwrap();
+        fs::write(src.join("data").join("level.pak"), vec![3u8; 70_000]).unwrap();
+
+        let mut archives: Vec<PathBuf> = Vec::new();
+        let run = |exe: &Path, args: &[&str], out: &Path, from: &Path| {
+            assert!(std::process::Command::new(exe).args(args).arg(out).arg(from).status().unwrap().success(), "{}", out.display());
+        };
+        if rar_exe.exists() {
+            // File data only, and file names too.
+            for (name, flag) in [("rar-data", "-psecret"), ("rar-names", "-hpsecret")] {
+                let p = dir.join(format!("{name}.rar"));
+                run(rar_exe, &["a", "-r", "-ep1", "-idq", flag], &p, &src);
+                archives.push(p);
+            }
+        }
+        if sz_exe.exists() {
+            for (name, flags) in [("7z-data", vec!["-psecret"]), ("7z-names", vec!["-psecret", "-mhe=on"])] {
+                let p = dir.join(format!("{name}.7z"));
+                let mut args = vec!["a", "-bd", "-y"];
+                args.extend(flags);
+                run(sz_exe, &args, &p, &src);
+                archives.push(p);
+            }
+        }
+        for a in &archives {
+            let what = a.display().to_string();
+            assert_eq!(password_wrong(&scan(a, None).unwrap_err()), Some(false), "{what}");
+            assert_eq!(password_wrong(&scan(a, Some("wrong")).unwrap_err()), Some(true), "{what}");
+            let s = scan(a, Some("secret")).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+            assert_eq!((s.exes[0].as_str(), s.total), ("CoolGame.exe", 73_000), "{what}");
+            let out = dir.join(format!("out-{}", crypto::random_id()));
+            extract_all(&s, &out).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+            assert_eq!(fs::read(out.join("data").join("level.pak")).unwrap(), vec![3u8; 70_000], "{what}");
+            assert_eq!(fs::read(out.join("CoolGame.exe")).unwrap(), vec![1u8; 3000], "{what}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1103,7 +1319,7 @@ mod tests {
         let paths = vec![game, empty, docs, dir.join("Missing.txt")];
 
         let mut got = Vec::new();
-        discover(&paths, |f| {
+        discover(&paths, &mut |_, _| None, |f| {
             got.push(f);
             true
         });
@@ -1124,7 +1340,7 @@ mod tests {
 
         // Stops as soon as the receiver is gone.
         let mut n = 0;
-        discover(&paths, |_| {
+        discover(&paths, &mut |_, _| None, |_| {
             n += 1;
             false
         });
