@@ -254,9 +254,16 @@ impl App {
         }
     }
 
+    /// Whether the menu of a `ui.menu_button` made in the Ui with this id is open. The button's own
+    /// `inner` can't tell: egui only fills it in the frame the menu closes, never while it is open.
+    fn menu_is_open(ctx: &egui::Context, bar_id: egui::Id) -> bool {
+        egui::menu::BarState::load(ctx, bar_id).is_some()
+    }
+
     /// Subtitle menu: off, the tracks, add a file. Also returns whether it is open.
     fn ui_subs_menu(p: &Player, ui: &mut egui::Ui) -> (Option<Action>, bool) {
         let mut action = None;
+        let bar_id = ui.id();
         let menu = ui.menu_button("CC", |ui| {
             ui.set_min_width(220.0);
             let tracks = p.sub_tracks();
@@ -287,7 +294,7 @@ impl App {
             }
         });
         menu.response.on_hover_text("Subtitles (J)");
-        (action, menu.inner.is_some())
+        (action, Self::menu_is_open(ui.ctx(), bar_id))
     }
 
     // ------------------------------------------------------------ viewer UI
@@ -321,7 +328,8 @@ impl App {
                         if icon_button(ui, icon::FULLSCREEN, "Fullscreen (F)").clicked() {
                             action = Some(Action::ToggleFullscreen);
                         }
-                        let more = ui.menu_button(RichText::new(icon::MORE).size(16.0), |ui| {
+                        let bar_id = ui.id();
+                        ui.menu_button(RichText::new(icon::MORE).size(16.0), |ui| {
                             ui.set_min_width(180.0);
                             if ui.button("Save as…").on_hover_text("Save a copy as a normal file (Ctrl+S)").clicked() {
                                 action = Some(Action::SaveAs);
@@ -336,7 +344,7 @@ impl App {
                                 ui.close_menu();
                             }
                         });
-                        menu_open |= more.inner.is_some();
+                        menu_open |= Self::menu_is_open(ui.ctx(), bar_id);
                     });
                 });
                 // Unsorted media has its own tags.
