@@ -89,8 +89,9 @@ Needs login. Items sorted newest first (`modified` desc).
 - `tags`: own tags (only Unsorted items have them; album items use the album's tags).
 - `resume`: seconds where the video was left, or null. Only sent while private is unlocked on this device.
 - `media` (only when known; older items get it a few seconds after the library opens): `w`, `h` (as shown, turned upright), `dur` (seconds, 0 for photos), `vcodec`, `acodec` (mpv names: h264, hevc, av1, aac, ac3 ...; may be empty) and `label` ("4K", "1440p", "1080p", "720p", "480p" or "SD").
-- `playable`: false when Android Chrome can't show it (HEIC, TIFF, AVI, WMV, ...).
+- `playable`: false when the phone can't show it at all (HEIC, TIFF, ...). A video the browser can't take as it is (AVI, WMV, ...) is `playable` once the laptop knows its length: it plays converted (see `/api/hls`).
   Show the tile with a badge and, when opened, a "Can't open on phone" message instead of the media.
+- `direct`: false when the file can't be played as it is, only converted. Photos and other videos: true.
 
 ## GET /api/thumb/{thumbId}
 Needs login. JPEG (max ~400 px). `Cache-Control: no-store`.
@@ -101,6 +102,18 @@ Use it directly as `<img src>` / `<video src>`; cookies are sent automatically.
 
 MKV is sent as it is: Chrome plays it when the formats inside are ones it knows (H.264, VP9, AV1 with AAC, MP3, Opus, ...).
 Safari doesn't open MKV.
+
+## GET /api/hls/{itemId}/{quality}/index.m3u8  and  …/{n}.ts
+Needs login. The video converted for a slow connection: HLS, H.264 + stereo AAC in MPEG-TS segments of 6 s.
+`quality` is the shorter side in pixels: `1080`, `720` or `480` (never upscaled; anything else is 404).
+Play it with hls.js (or natively on Safari): `src = /api/hls/<id>/720/index.m3u8`. Private items: `/api/p/hls/...`.
+- Only for videos that have `media.dur` (see items); before that the answer is 404 `not_probed` and the original plays.
+- The playlist comes from the length alone. A segment is converted when first asked for, starting there, so seeking
+  works and only what is watched is converted. The first one takes a second or two; the request waits for it.
+- Converted segments are kept (encrypted for private) for `transcode_ttl_days` (7) up to `transcode_cap_mb` (5 GB)
+  and dropped when the original is deleted.
+- Errors: 502 `transcode_failed` (the video can't be converted; use the original), 504 `transcode_timeout`.
+- It also plays what a browser can't take as it is (HEVC, AC-3/DTS sound, MKV), so it is the fallback for those.
 
 ## GET /api/subs/{itemId}
 Needs login. Subtitles of a video.

@@ -28,6 +28,7 @@ use crate::upload::{self, Uploads};
 use crate::object::{self, ObjectReader};
 use crate::shared::{Session, Shared};
 use crate::subs;
+use crate::transcode;
 
 const MAX_FAILS_PER_MIN: usize = 5;
 
@@ -432,6 +433,7 @@ fn space_routes(prefix: &str) -> Router<Arc<Web>> {
         .route(&r("/items"), get(items))
         .route(&r("/thumb/{id}"), get(thumb))
         .route(&r("/media/{id}"), get(media))
+        .route(&r("/hls/{id}/{q}/{file}"), get(hls))
         .route(&r("/subs/{id}"), get(subs_list))
         .route(&r("/subs/{id}/{sub}"), get(subs_vtt))
         .route(&r("/albums"), post(album_create))
@@ -813,7 +815,9 @@ async fn items(State(web): State<Arc<Web>>, headers: HeaderMap, Query(q): Query<
         .map(|i| {
             let mut v = json!({
                 "id": i.id, "name": i.name, "kind": i.kind, "mime": i.mime, "size": i.size, "added": i.added,
-                "modified": i.modified, "thumb": i.thumb, "album": i.album, "tags": i.tags, "playable": playable(&i.mime),
+                "modified": i.modified, "thumb": i.thumb, "album": i.album, "tags": i.tags, "direct": playable(&i.mime),
+                // Converted on the laptop, a video the phone can't take as it is plays too.
+                "playable": playable(&i.mime) || (i.kind == Kind::Video && i.media.as_ref().is_some_and(|m| m.known() && m.dur > 0.0)),
             });
             if let Some(m) = i.media.as_ref().filter(|m| m.known()) {
                 v["media"] = json!({ "w": m.w, "h": m.h, "dur": m.dur, "vcodec": m.vcodec, "acodec": m.acodec, "label": m.label() });
@@ -919,6 +923,51 @@ async fn media(State(web): State<Arc<Web>>, headers: HeaderMap, Path(id): Path<S
         h.insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")).unwrap());
     }
     Ok(no_store(r))
+}
+
+// ------------------------------------------------------------------ phone quality (HLS)
+
+/// `hls/<item>/<quality>/index.m3u8` and `hls/<item>/<quality>/<n>.ts`: the video converted to a size the
+/// connection can take, made when first asked for and kept (see transcode.rs).
+async fn hls(State(web): State<Arc<Web>>, headers: HeaderMap, Path((id, q, file)): Path<(String, u32, String)>) -> ApiResult<Response> {
+    let sess = web.session(&headers)?;
+    let not_found = || ApiError::new(StatusCode::NOT_FOUND, "not_found");
+    if !transcode::QUALITIES.contains(&q) {
+        return Err(not_found());
+    }
+    let item = sess.find(&id).filter(|i| i.kind == Kind::Video).ok_or_else(not_found)?;
+    // The length comes from the background look at the file (probe.rs); until then the original plays.
+    let m = item.media.filter(|m| m.known() && m.dur > 0.0).ok_or(ApiError::new(StatusCode::NOT_FOUND, "not_probed"))?;
+
+    if file == "index.m3u8" {
+        let mut r = Response::new(Body::from(transcode::playlist(m.dur)));
+        r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.apple.mpegurl"));
+        return Ok(no_store(r));
+    }
+    let n: u32 = file.strip_suffix(".ts").and_then(|n| n.parse().ok()).filter(|n| *n < transcode::segment_count(m.dur)).ok_or_else(not_found)?;
+    // The encoder filters the picture as stored, before a phone video is turned upright.
+    let (w, h) = if matches!(m.rot, 90 | 270) { (m.h, m.w) } else { (m.w, m.h) };
+    let src = transcode::Source { id: id.clone(), w, h, fps: m.fps };
+    let started = std::time::Instant::now();
+    loop {
+        let (st, s, i) = (web.st.clone(), sess.clone(), id.clone());
+        if let Some(bytes) = tokio::task::spawn_blocking(move || st.transcoder.read(&s, &i, q, n)).await.map_err(ApiError::internal)? {
+            let mut r = Response::new(Body::from(bytes));
+            r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
+            return Ok(no_store(r));
+        }
+        if !web.st.is_current(&sess) {
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "private_locked"));
+        }
+        transcode::ensure(&web.st, &sess, &src, q, n);
+        if web.st.transcoder.failed(&sess, &id, q) {
+            return Err(ApiError::new(StatusCode::BAD_GATEWAY, "transcode_failed"));
+        }
+        if started.elapsed() > Duration::from_secs(120) {
+            return Err(ApiError::new(StatusCode::GATEWAY_TIMEOUT, "transcode_timeout"));
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
 }
 
 // ------------------------------------------------------------------ subtitles
@@ -1271,6 +1320,145 @@ mod tests {
         (dir, st, app)
     }
 
+    /// A video in a session: the bytes as an object, and an index entry that knows its size and length.
+    fn add_sample(sess: &Session, path: &std::path::Path, secs: f32) -> String {
+        let data = std::fs::read(path).unwrap();
+        let id = crypto::random_id();
+        object::encrypt_to(sess.key(), &id, data.as_slice(), data.len() as u64, &sess.vault.object_path(&id)).unwrap();
+        sess.index.lock().unwrap().items.push(Item {
+            id: id.clone(), name: "clip.mp4".into(), folder: String::new(), album: None, tags: Vec::new(),
+            kind: Kind::Video, mime: "video/mp4".into(), size: data.len() as u64, added: 1, modified: 1, sha256: id.clone(),
+            thumb: None, subs: Vec::new(), resume: None,
+            media: Some(crate::index::MediaInfo { w: 640, h: 360, dur: secs, fps: 25.0, vcodec: "mpeg4".into(), ..Default::default() }),
+        });
+        id
+    }
+
+    fn is_ts(b: &[u8]) -> bool {
+        !b.is_empty() && b.len() % 188 == 0 && b[0] == 0x47
+    }
+
+    /// Phone quality end to end with the real libmpv: playlist, a segment from the middle (a seek), one from the
+    /// start, and the same for the private vault. Skipped without libmpv.
+    #[tokio::test]
+    async fn hls_converts_on_demand_and_seeks() {
+        let (dir, st, app) = setup("hls");
+        let video = dir.join("sample.mp4");
+        if !crate::player::tests::sample_mp4(&video, 20) {
+            eprintln!("libmpv not found, skipping");
+            return;
+        }
+        let friend = login_cookies(&app).await;
+        let public = st.public().unwrap();
+        let id = add_sample(&public, &video, 20.0);
+
+        let (s, h, b) = call(&app, "GET", &format!("/api/hls/{id}/480/index.m3u8"), &friend, None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "application/vnd.apple.mpegurl");
+        let list = String::from_utf8(b.to_vec()).unwrap();
+        assert_eq!(list.matches(".ts").count(), 4, "{list}");
+        // Not a size we offer, not a video we know.
+        assert_eq!(call(&app, "GET", &format!("/api/hls/{id}/999/index.m3u8"), &friend, None, None).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&app, "GET", &format!("/api/hls/{id}/480/9.ts"), &friend, None, None).await.0, StatusCode::NOT_FOUND);
+
+        // Straight to the third segment, as after a seek: only it and what follows get made.
+        let (s, h, b) = call(&app, "GET", &format!("/api/hls/{id}/480/2.ts"), &friend, None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "video/mp2t");
+        assert!(is_ts(&b), "{} bytes", b.len());
+        assert!(!st.transcoder.has(&public, &id, 480, 0), "nothing before the seek point");
+        // Then back to the start: a new job from there.
+        let (s, _, b) = call(&app, "GET", &format!("/api/hls/{id}/480/0.ts"), &friend, None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(is_ts(&b));
+        // The last one is shorter but whole.
+        let (s, _, b) = call(&app, "GET", &format!("/api/hls/{id}/480/3.ts"), &friend, None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(is_ts(&b));
+        // Asked again: served from the cache, same bytes.
+        let (_, _, again) = call(&app, "GET", &format!("/api/hls/{id}/480/3.ts"), &friend, None, None).await;
+        assert_eq!(again, b);
+        // Once the jobs have stopped, the encoder's plain output folders are gone.
+        st.transcoder.cancel_all();
+        let tmp = st.transcoder.dir().join("tmp");
+        for _ in 0..100 {
+            if std::fs::read_dir(&tmp).map(|mut d| d.next().is_none()).unwrap_or(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(std::fs::read_dir(&tmp).map(|mut d| d.next().is_none()).unwrap_or(true), "no plain leftovers");
+
+        // Private: the same, only the vault's holder gets it, and what is kept is encrypted.
+        let me = login_cookies(&app).await;
+        unlock(&app, &me).await;
+        let private = st.private().unwrap();
+        let pid = add_sample(&private, &video, 20.0);
+        assert_eq!(call(&app, "GET", &format!("/api/p/hls/{pid}/480/index.m3u8"), &friend, None, None).await.0, StatusCode::UNAUTHORIZED);
+        let (s, _, b) = call(&app, "GET", &format!("/api/p/hls/{pid}/480/1.ts"), &me, None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(is_ts(&b));
+        let stored = std::fs::read(st.transcoder.dir().join("priv").join(&pid).join("480").join("1.seg")).unwrap();
+        assert!(!stored.windows(188).any(|w| w == &b[..188]), "private segments are encrypted at rest");
+        st.transcoder.cancel_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// By hand, with your own video: `DPV_REAL=<file> DPV_REAL_DUR=<secs> DPV_OUT=<folder> cargo test hls_real_video -- --ignored --nocapture`.
+    /// Probes it like the app does, then fetches the first two segments at 720 and saves them for ffprobe.
+    #[tokio::test]
+    #[ignore]
+    async fn hls_real_video() {
+        let (dir, st, app) = setup("hls-real");
+        let file = std::path::PathBuf::from(std::env::var("DPV_REAL").unwrap());
+        let out = std::path::PathBuf::from(std::env::var("DPV_OUT").unwrap());
+        let friend = login_cookies(&app).await;
+        let public = st.public().unwrap();
+        let id = add_sample(&public, &file, 0.0);
+        let mut prober = crate::player::Prober::new(st.clone()).unwrap();
+        let info = match prober.probe(&public, &id) {
+            crate::player::Probed::Found(i) => i,
+            other => panic!("probe: {other:?}"),
+        };
+        println!("PROBED {info:?} label={:?}", info.label());
+        public.index.lock().unwrap().items.last_mut().unwrap().media = Some(info);
+        for n in [0u32, 1] {
+            let t = std::time::Instant::now();
+            let (s, _, b) = call(&app, "GET", &format!("/api/hls/{id}/720/{n}.ts"), &friend, None, None).await;
+            println!("SEGMENT {n}: {s} {} bytes in {:.1}s", b.len(), t.elapsed().as_secs_f64());
+            std::fs::write(out.join(format!("{}_{n}.ts", file.file_stem().unwrap().to_string_lossy())), &b).unwrap();
+        }
+        st.transcoder.cancel_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// By hand, to look at the web app in a browser: serves a library with one video (plain HTTP, password `public-pass`).
+    /// `DPV_REAL=<video> DPV_PORT=8765 DPV_SECS=900 cargo test serve_for_browser -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn serve_for_browser() {
+        let (dir, st, _) = setup("browser");
+        st.config.lock().unwrap().server_https = false;
+        let file = std::path::PathBuf::from(std::env::var("DPV_REAL").unwrap());
+        let port: u16 = std::env::var("DPV_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8765);
+        let secs: u64 = std::env::var("DPV_SECS").ok().and_then(|p| p.parse().ok()).unwrap_or(900);
+        let public = st.public().unwrap();
+        let id = add_sample(&public, &file, 0.0);
+        let mut prober = crate::player::Prober::new(st.clone()).unwrap();
+        match prober.probe(&public, &id) {
+            crate::player::Probed::Found(i) => public.index.lock().unwrap().items.last_mut().unwrap().media = Some(i),
+            other => panic!("probe: {other:?}"),
+        }
+        drop(prober);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let app = router(st.clone());
+        println!("SERVING http://127.0.0.1:{port}  (password public-pass) for {secs}s");
+        let _ = tokio::time::timeout(Duration::from_secs(secs), async { axum_server::from_tcp(listener).unwrap().serve(app.into_make_service()).await }).await;
+        st.transcoder.cancel_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn plain_http_login() {
         let (dir, st, _) = setup("http");
@@ -1536,6 +1724,16 @@ mod tests {
         let lib: Value = serde_json::from_slice(&b).unwrap();
         assert_eq!((lib["unsorted"]["videos"].clone(), lib["tags"].clone()), (json!(1), json!(["beach"])));
         assert_eq!(lib["tag_counts"], json!({"beach": 1}));
+        // An AVI the phone can't take is shown once the laptop knows its length: it plays converted.
+        public.index.lock().unwrap().items.last_mut().unwrap().mime = "video/x-msvideo".into();
+        let first = |b: &[u8]| serde_json::from_slice::<Value>(b).unwrap()[0].clone();
+        let (_, _, b) = call(&app, "GET", "/api/items?album=all", &friend, None, None).await;
+        assert_eq!((first(&b)["playable"].clone(), first(&b)["direct"].clone()), (json!(false), json!(false)));
+        public.index.lock().unwrap().items.last_mut().unwrap().media = Some(crate::index::MediaInfo { w: 640, h: 360, dur: 5.0, ..Default::default() });
+        let (_, _, b) = call(&app, "GET", "/api/items?album=all", &friend, None, None).await;
+        assert_eq!((first(&b)["playable"].clone(), first(&b)["direct"].clone()), (json!(true), json!(false)));
+        public.index.lock().unwrap().items.last_mut().unwrap().mime = "video/mp4".into();
+        public.index.lock().unwrap().items.last_mut().unwrap().media = None;
         // Size and codecs are sent once known, and left out before.
         let (_, _, b) = call(&app, "GET", "/api/items?album=all", &friend, None, None).await;
         assert!(serde_json::from_slice::<Value>(&b).unwrap()[0].get("media").is_none());

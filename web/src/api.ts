@@ -8,6 +8,8 @@ export interface Item {
   id: string; name: string; kind: 'image' | 'video'; mime: string; size: number;
   added: number; modified: number; thumb: string | null; album: string; tags: string[]; playable: boolean;
   /** Seconds where the video was left; only sent to the owner. */
+  /** false: the phone can't play the file as it is, only converted (see /api/hls). Missing = true. */
+  direct?: boolean;
   resume?: number | null;
   /** Size and codecs; missing until the laptop has looked at the file. */
   media?: { w: number; h: number; dur: number; vcodec: string; acodec: string; label: string } | null;
@@ -131,3 +133,4 @@ export const api = {
 export const thumbUrl = (id: string) => baseOf(space) + '/thumb/' + encodeURIComponent(id);
 export const mediaUrl = (id: string) => baseOf(space) + '/media/' + encodeURIComponent(id);
 export const subUrl = (item: string, sub: string) => baseOf(space) + '/subs/' + encodeURIComponent(item) + '/' + encodeURIComponent(sub);
+export const hlsUrl = (id: string, q: number) => baseOf(space) + '/hls/' + encodeURIComponent(id) + '/' + q + '/index.m3u8';

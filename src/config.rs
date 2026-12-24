@@ -29,6 +29,10 @@ pub struct Config {
     /// Order of media and albums.
     pub sort_by: SortBy,
     pub sort_desc: bool,
+    /// Phone quality: converted video is kept this many days after it was last watched (0 = until the size limit).
+    pub transcode_ttl_days: u32,
+    /// ... and at most this many MB in total; the least recently watched goes first.
+    pub transcode_cap_mb: u64,
 }
 
 /// Who can reach the server.
@@ -95,6 +99,8 @@ impl Default for Config {
             server_pwa: false,
             sort_by: SortBy::Added,
             sort_desc: true,
+            transcode_ttl_days: 7,
+            transcode_cap_mb: 5 * 1024,
         }
     }
 }
@@ -109,6 +115,14 @@ impl Config {
 
     pub fn default_path() -> PathBuf {
         Self::dir().join("config.json")
+    }
+
+    /// Where things that can be made again are kept (not the roaming settings folder).
+    pub fn cache_dir() -> PathBuf {
+        #[cfg(windows)]
+        return env_dir("LOCALAPPDATA").join("DPersonal").join("cache");
+        #[cfg(not(windows))]
+        xdg_dir("XDG_CACHE_HOME", ".cache").join("DPersonal")
     }
 
     /// Folder of config.json (also holds the server certificate).

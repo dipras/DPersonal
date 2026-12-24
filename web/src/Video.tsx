@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { api, getSpace, mediaUrl, subUrl, type Item, type Sub } from './api';
+import { api, getSpace, hlsUrl, mediaUrl, subUrl, type Item, type Sub } from './api';
+import { choose, convertible, needConvert, noConvert, setPref, useQuality, type Pref } from './quality';
 import { IconBack10, IconCheck, IconFullscreen, IconFwd10, IconMute, IconPause, IconPlay, IconVolume, Spinner } from './icons';
 import { openModal, Sheet, toast } from './modal';
 
@@ -27,6 +28,7 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
   item: Item; subs: Sub[]; sub: string | null; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
 }) {
   const box = useRef<HTMLVideoElement | null>(null);
+  const q = useQuality(item).active;
   const [format, setFormat] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -69,7 +71,24 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
   const attach = useCallback((v: HTMLVideoElement | null) => { box.current = v; onVideo(v); }, [onVideo]);
 
   const retry = () => { setFailed(false); setWaiting(false); setAttempt((a) => a + 1); };
+  // Before the first picture: the original won't play here → converted; the converted won't → the original.
+  const fallback = (code: number) => {
+    if (played.current) return false;
+    if (q !== null) { noConvert(item.id); toast("Couldn't convert this video, playing the original."); return true; }
+    if (code >= 3 && convertible(item) && needConvert(item.id)) { toast('This phone can\'t play it as it is, converting it.'); return true; }
+    return false;
+  };
+  const hlsFailed = () => {
+    if (fallback(0)) return;
+    setWaiting(false); setFailed(true); onError();
+  };
+  useEffect(() => {
+    const v = box.current;
+    if (q === null || !v) return;
+    return attachHls(v, hlsUrl(item.id, q), hlsFailed);
+  }, [q, attempt, item.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const error = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    if (fallback(e.currentTarget.error?.code ?? 0)) return;
     setFormat(item.mime === 'video/x-matroska' && !played.current && (e.currentTarget.error?.code ?? 0) >= 3);
     errors.current++;
     if (played.current && errors.current <= RETRIES) {
@@ -81,7 +100,7 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
   if (failed) return <LoadFailed text={format ? "This browser can't play this video. Open it on the laptop." : undefined} onRetry={() => { errors.current = 0; retry(); }} />;
   return (
     <>
-      <video key={attempt} ref={attach} className="media" playsInline autoPlay src={mediaUrl(item.id)}
+      <video key={attempt + ':' + (q ?? 0)} ref={attach} className="media" playsInline autoPlay src={q === null ? mediaUrl(item.id) : undefined}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           const at = (item.resume !== undefined && !played.current ? item.resume : positions.get(item.id)) ?? 0;
@@ -159,7 +178,10 @@ export function useSubs(item: Item | null) {
     api.subs(id).then(({ subs, silent }) => {
       if (!live) return;
       setState({ item: id, subs, sub: subsOff ? null : subs.find((s) => s.file)?.id ?? null });
-      if (silent) toast(`Browsers can't play this video's sound (${silent}). Open it on the laptop.`);
+      if (silent) {
+        if (item && convertible(item) && needConvert(item.id)) toast(`This phone can't play the sound (${silent}), converting the video.`);
+        else toast(`Browsers can't play this video's sound (${silent}). Open it on the laptop.`);
+      }
     }).catch(() => {});
     return () => { live = false; };
   }, [id]);
@@ -206,13 +228,14 @@ const EVENTS = ['timeupdate', 'durationchange', 'play', 'pause', 'ended', 'seeki
 const SPEEDS = [1, 1.25, 1.5, 2, 0.5];
 const HIDE_AFTER = 3000;
 
-export function VideoControls({ v, subs, visible, setVisible, onFullscreen }: {
-  v: HTMLVideoElement; subs: SubState; visible: boolean; setVisible: (b: boolean) => void; onFullscreen: () => void;
+export function VideoControls({ item, v, subs, visible, setVisible, onFullscreen }: {
+  item: Item; v: HTMLVideoElement; subs: SubState; visible: boolean; setVisible: (b: boolean) => void; onFullscreen: () => void;
 }) {
   const [, tick] = useReducer((n: number) => n + 1, 0);
   const [poke, touch] = useReducer((n: number) => n + 1, 0);
   const [scrub, setScrub] = useState<number | null>(null);
   const subLoading = useSubLoading(v, subs.sub);
+  const quality = useQuality(item);
   const scrubRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -262,6 +285,11 @@ export function VideoControls({ v, subs, visible, setVisible, onFullscreen }: {
           {subs.subs.length > 0 && (
             <button className={'icon-btn cc' + (subs.sub !== null ? ' on' : '')} onClick={() => subsMenu(subs)} aria-label="Subtitles">{subLoading ? <Spinner /> : 'CC'}</button>
           )}
+          {quality.can && (quality.sizes.length > 0 || quality.active !== null) && (
+            <button className={'icon-btn q' + (quality.active !== null ? ' on' : '')} onClick={() => qualityMenu(item)} aria-label="Quality">
+              {quality.active !== null ? quality.active + 'p' : item.media?.label ?? 'HD'}
+            </button>
+          )}
           <button className="icon-btn speed" onClick={nextSpeed} aria-label="Playback speed">{v.playbackRate}×</button>
           <button className="icon-btn" onClick={() => { v.muted = !v.muted; }} aria-label={v.muted ? 'Unmute' : 'Mute'}>{v.muted ? <IconMute /> : <IconVolume />}</button>
           <button className="icon-btn" onClick={onFullscreen} aria-label="Fullscreen"><IconFullscreen /></button>
@@ -272,5 +300,64 @@ export function VideoControls({ v, subs, visible, setVisible, onFullscreen }: {
           onPointerUp={commit} onTouchEnd={commit} onKeyUp={commit} onBlur={commit} />
       </div>
     </>
+  );
+}
+
+/** Plays a converted video (see /api/hls). Safari does HLS itself; elsewhere hls.js is loaded when first needed. Returns the cleanup. */
+function attachHls(v: HTMLVideoElement, url: string, failed: () => void) {
+  if (v.canPlayType('application/vnd.apple.mpegurl')) {
+    v.src = url;
+    return () => { v.removeAttribute('src'); v.load(); };
+  }
+  let dead = false;
+  let hls: { destroy: () => void } | undefined;
+  import('hls.js').then(({ default: Hls }) => {
+    if (dead) return;
+    if (!Hls.isSupported()) { failed(); return; }
+    const h = new Hls({ maxBufferLength: 30, backBufferLength: 30 });
+    hls = h;
+    let net = 0, media = 0;
+    h.on(Hls.Events.ERROR, (_e, d) => {
+      if (!d.fatal) return;
+      const code = d.response?.code;
+      // The laptop couldn't convert it, or doesn't know the video (yet).
+      if (code === 502 || code === 504 || code === 404) { failed(); return; }
+      if (d.type === Hls.ErrorTypes.NETWORK_ERROR && net++ < 3) { h.startLoad(); return; }
+      if (d.type === Hls.ErrorTypes.MEDIA_ERROR && media++ < 2) { h.recoverMediaError(); return; }
+      failed();
+    });
+    h.loadSource(url);
+    h.attachMedia(v);
+  }).catch(() => { if (!dead) failed(); });
+  return () => { dead = true; hls?.destroy(); };
+}
+
+/** Quality: the original, a smaller size made on the laptop, or automatic. */
+export function qualityMenu(item: Item) {
+  openModal((ctl) => <QualitySheet item={item} close={ctl.close} />);
+}
+
+function QualitySheet({ item, close }: { item: Item; close: () => void }) {
+  const { pref, sizes } = useQuality(item);
+  const auto = choose(item, 'auto');
+  const original = item.media?.label ?? 'Original';
+  const rows: { pref: Pref; label: string; note?: string }[] = [
+    { pref: 'auto', label: 'Auto', note: auto === null ? 'Original now' : `${auto}p now` },
+    { pref: 'original', label: 'Original', note: original },
+    ...sizes.map((s) => ({ pref: s as Pref, label: `${s}p` })),
+  ];
+  return (
+    <Sheet title="Quality" onClose={close}>
+      <div className="sheet-scroll">
+        {rows.map((r) => (
+          <button key={r.pref} className="row" aria-pressed={r.pref === pref} onClick={() => { setPref(r.pref); close(); }}>
+            <span className="row-main">{r.label}{r.note && <span className="muted"> · {r.note}</span>}</span>{r.pref === pref && <IconCheck />}
+          </button>
+        ))}
+        <div className="muted" style={{ padding: '10px 16px', fontSize: 12 }}>
+          Smaller sizes are made on the laptop the first time and kept for a few days. The first seconds take a moment.
+        </div>
+      </div>
+    </Sheet>
   );
 }

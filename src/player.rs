@@ -936,14 +936,13 @@ impl Prober {
         }
     }
 
-    /// Size of the picture as shown (turned upright for phone videos), once the first frame is decoded.
+    /// Size of the stored picture (before a phone video is turned upright), once the first frame is decoded.
     fn first_frame_size(&self) -> Option<(u32, u32)> {
         let start = std::time::Instant::now();
         while start.elapsed().as_secs() < 8 {
             let p = |k: &str| self.prop(&format!("video-params/{k}")).and_then(|s| s.parse::<u32>().ok());
             if let (Some(w), Some(h)) = (p("w"), p("h")) {
-                let turned = matches!(p("rotate"), Some(90 | 270));
-                return Some(if turned { (h, w) } else { (w, h) });
+                return Some((w, h));
             }
             let ev = unsafe { &*(self.api.wait_event)(self.h, 0.1) };
             if ev.event_id == MPV_EVENT_END_FILE || ev.event_id == MPV_EVENT_SHUTDOWN {
@@ -984,12 +983,14 @@ impl Prober {
             match t("type").as_deref() {
                 Some("video") if !have_v && t("albumart").as_deref() != Some("yes") && t("image").as_deref() != Some("yes") => {
                     have_v = true;
-                    // What the first decoded frame says is right for turned phone videos too; the container's numbers are the fallback.
+                    // The frame as stored; a phone held upright stores it sideways and carries a rotation.
                     let (w, h) = self.first_frame_size().unwrap_or_else(|| {
                         (t("demux-w").and_then(|s| s.parse().ok()).unwrap_or(0u32), t("demux-h").and_then(|s| s.parse().ok()).unwrap_or(0u32))
                     });
-                    info.w = w;
-                    info.h = h;
+                    let rot = t("demux-rotation").and_then(|s| s.parse::<i32>().ok()).map_or(0, |r| r.rem_euclid(360)) as u16;
+                    info.rot = if matches!(rot, 90 | 180 | 270) { rot } else { 0 };
+                    // w and h are the picture as shown.
+                    (info.w, info.h) = if matches!(rot, 90 | 270) { (h, w) } else { (w, h) };
                     info.fps = t("demux-fps").and_then(|s| s.parse().ok()).or_else(|| num("container-fps")).unwrap_or(0.0) as f32;
                     info.vcodec = t("codec").unwrap_or_default();
                     info.vprofile = t("codec-profile").unwrap_or_default();
@@ -1011,6 +1012,158 @@ impl Prober {
 }
 
 impl Drop for Prober {
+    fn drop(&mut self) {
+        unsafe { (self.api.terminate_destroy)(self.h) };
+    }
+}
+
+// ---------------------------------------------------------------- transcoding
+
+/// One transcode: a video (as seen through vault://) to HLS segments of `SEG_SECS`, starting at a segment.
+pub struct EncodeSpec {
+    /// Gets `seg_NNNNN.ts` (numbered as in the whole video) and an `index.m3u8` nobody reads.
+    pub out_dir: PathBuf,
+    pub start_seg: u32,
+    /// Size of the source as stored (a phone video is turned only when shown), and its frame rate (0: unknown).
+    pub src_w: u32,
+    pub src_h: u32,
+    pub src_fps: f32,
+    /// Shorter side of the result in pixels (1080, 720, 480); never larger than the source's.
+    pub target: u32,
+}
+
+/// Length of one segment. Keyframes are forced at these steps, so every job cuts at the same places.
+pub const SEG_SECS: u32 = 6;
+
+pub enum EncodeState {
+    Running,
+    /// Reached the end of the video: every segment is complete.
+    Eof,
+    Failed,
+}
+
+/// A running transcode. Dropping it stops it and lets the muxer close its files, the last of which is then cut short.
+pub struct Encoder {
+    api: Api,
+    h: *mut c_void,
+}
+
+// SAFETY: the mpv handle is only used through &self from one thread at a time (the job's).
+unsafe impl Send for Encoder {}
+
+impl EncodeSpec {
+    /// x264 settings and the picture filter for this size: (video options, scale + pixel format, fps).
+    fn video(&self) -> (String, String, u32) {
+        let fps = if self.src_fps >= 1.0 { (self.src_fps.round() as u32).clamp(15, 30) } else { 30 };
+        let gop = fps * SEG_SECS;
+        let (crf, maxrate, bufsize) = match self.target {
+            t if t >= 1080 => (23, "6M", "12M"),
+            t if t >= 720 => (25, "3M", "6M"),
+            _ => (27, "1400k", "2800k"),
+        };
+        let opts = format!("preset=veryfast,profile=high,crf={crf},maxrate={maxrate},bufsize={bufsize},g={gop},keyint_min={gop},sc_threshold=0");
+        let short = self.src_w.min(self.src_h);
+        let vf = if short > self.target {
+            let scale = if self.src_w >= self.src_h { format!("scale=-2:{}", self.target) } else { format!("scale={}:-2", self.target) };
+            format!("{scale},format=yuv420p")
+        } else {
+            "format=yuv420p".to_string()
+        };
+        (opts, vf, fps)
+    }
+}
+
+impl Encoder {
+    pub fn start(shared: Arc<Shared>, sess: Arc<Session>, id: &str, spec: &EncodeSpec) -> Result<Self> {
+        let api = Api::load()?;
+        let dir = spec.out_dir.to_str().context("path")?.replace('\\', "/");
+        if dir.contains(',') || dir.contains('%') {
+            bail!("unsupported characters in the cache folder's path");
+        }
+        let (vopts, vf, fps) = spec.video();
+        let hls = format!(
+            "hls_time={SEG_SECS},hls_playlist_type=vod,start_number={n},output_ts_offset={ts},hls_segment_filename={dir}/seg_%05d.ts",
+            n = spec.start_seg,
+            ts = spec.start_seg * SEG_SECS
+        );
+        let mut options: Vec<(&str, String)> = vec![
+            ("config", "no".into()),
+            ("terminal", "no".into()),
+            ("o", format!("{dir}/index.m3u8")),
+            ("of", "hls".into()),
+            ("ofopts", hls),
+            ("ovc", "libx264".into()),
+            ("ovcopts", vopts),
+            ("oac", "aac".into()),
+            ("oacopts", "b=128k".into()),
+            ("ofps", fps.to_string()),
+            ("vf", vf),
+            ("ytdl", "no".into()),
+            ("load-scripts", "no".into()),
+            ("sub-auto", "no".into()),
+            ("sid", "no".into()),
+            ("resume-playback", "no".into()),
+        ];
+        if spec.start_seg > 0 {
+            options.push(("start", (spec.start_seg * SEG_SECS).to_string()));
+        }
+        #[cfg(not(windows))]
+        crate::gl_video::c_numeric_locale();
+        let h = unsafe { (api.create)() };
+        if h.is_null() {
+            bail!("mpv_create failed");
+        }
+        let fail = |api: &Api, h, msg: String| -> Result<Self> {
+            unsafe { (api.terminate_destroy)(h) };
+            bail!(msg)
+        };
+        for (k, v) in &options {
+            let (k, v) = (CString::new(*k)?, CString::new(v.as_str())?);
+            unsafe { (api.set_option_string)(h, k.as_ptr(), v.as_ptr()) };
+        }
+        let rc = unsafe { (api.initialize)(h) };
+        if rc < 0 {
+            let msg = api.err(rc);
+            return fail(&api, h, format!("mpv_initialize failed: {msg}"));
+        }
+        let shared: &'static Shared = Box::leak(Box::new(shared));
+        let ctx: &'static ProbeCtx = Box::leak(Box::new(ProbeCtx { shared, target: Mutex::new(Some(sess)) }));
+        let proto = CString::new("vault")?;
+        let rc = unsafe { (api.stream_cb_add_ro)(h, proto.as_ptr(), ctx as *const ProbeCtx as *mut c_void, probe_stream_open) };
+        if rc < 0 {
+            let msg = api.err(rc);
+            return fail(&api, h, format!("can't register vault:// ({msg})"));
+        }
+        let enc = Self { api, h };
+        let uri = CString::new(format!("vault://{id}"))?;
+        let (load, file) = (CString::new("loadfile")?, uri);
+        let mut args = [load.as_ptr(), file.as_ptr(), std::ptr::null()];
+        let rc = unsafe { (enc.api.command)(enc.h, args.as_mut_ptr()) };
+        if rc < 0 {
+            bail!("loadfile failed: {}", enc.api.err(rc));
+        }
+        Ok(enc)
+    }
+
+    /// Wait up to `secs` for something to happen.
+    pub fn poll(&self, secs: f64) -> EncodeState {
+        let ev = unsafe { &*(self.api.wait_event)(self.h, secs) };
+        match ev.event_id {
+            MPV_EVENT_END_FILE if !ev.data.is_null() => {
+                let reason = unsafe { (*(ev.data as *const MpvEventEndFile)).reason };
+                if reason == 0 {
+                    EncodeState::Eof
+                } else {
+                    EncodeState::Failed
+                }
+            }
+            MPV_EVENT_END_FILE | MPV_EVENT_SHUTDOWN => EncodeState::Failed,
+            _ => EncodeState::Running,
+        }
+    }
+}
+
+impl Drop for Encoder {
     fn drop(&mut self) {
         unsafe { (self.api.terminate_destroy)(self.h) };
     }
@@ -1087,6 +1240,10 @@ pub mod tests {
 
     /// A 4 s test pattern, encoded with mpv itself.
     fn encode_sample(api: &Api, dst: &std::path::Path) {
+        encode_sample_secs(api, dst, 4);
+    }
+
+    fn encode_sample_secs(api: &Api, dst: &std::path::Path, secs: u32) {
         let enc = H::new(api, &[
             ("config", "no"),
             ("terminal", "no"),
@@ -1095,8 +1252,19 @@ pub mod tests {
             ("of", "mp4"),
             ("ovc", "mpeg4"),
         ]);
-        enc.cmd(&["loadfile", "av://lavfi:testsrc2=duration=4:size=640x360:rate=25"]);
+        enc.cmd(&["loadfile", &format!("av://lavfi:testsrc2=duration={secs}:size=640x360:rate=25")]);
         enc.wait_for(MPV_EVENT_END_FILE, 60.0);
+    }
+
+    /// For other modules' tests: a 640x360, 25 fps test video of `secs` seconds. False if libmpv is missing.
+    pub fn sample_mp4(dst: &std::path::Path, secs: u32) -> bool {
+        match Api::load() {
+            Ok(api) => {
+                encode_sample_secs(&api, dst, secs);
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     #[cfg(not(windows))]

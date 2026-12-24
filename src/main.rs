@@ -29,6 +29,7 @@ mod server;
 mod shared;
 mod subs;
 mod thumbs;
+mod transcode;
 mod transfer;
 #[cfg_attr(not(windows), path = "tray_linux.rs")]
 mod tray;
@@ -89,6 +90,7 @@ fn main() -> eframe::Result<()> {
     let _ = shared.open_public(); // a broken index shows as the setup screen
     shared::spawn_autolock(shared.clone());
     probe::spawn(shared.clone());
+    transcode::spawn_sweeper(shared.clone());
     let (tx, rx) = mpsc::channel::<bool>(); // true = show, false = stop
     // What a second `dpersonal` or the tray icon asks for.
     let handle: Arc<dyn Fn(instance::Signal) + Send + Sync> = {

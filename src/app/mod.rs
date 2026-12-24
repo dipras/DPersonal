@@ -219,6 +219,11 @@ struct SettingsForm {
     edit_master: bool,
     auto_lock: u32,
     delete_after: bool,
+    /// Phone video: days kept, size limit in MB (0 = none), and what is stored now (files, bytes).
+    cache_days: u32,
+    cache_mb: u64,
+    cache_stat: Option<(u64, u64)>,
+    cache_at: Option<std::time::Instant>,
     /// Port as typed; applied with the Save button next to it.
     port_text: String,
     port_msg: String,

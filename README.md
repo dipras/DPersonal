@@ -67,6 +67,8 @@ The desktop plays MKV and the other formats libmpv knows, with the subtitle trac
 
 Phones get the same subtitles (without ASS styling; picture subtitles such as PGS only show on the desktop). MKV is not converted: Chrome plays H.264/VP9/AV1 video with AAC/MP3/Opus sound, but not AC-3 or DTS sound, and HEVC only on some devices. Safari doesn't play MKV.
 
+**Quality on the phone.** Tap the size at the bottom of the player (`1080p`, `720p` ...) to choose **Auto**, **Original** or a smaller size. Smaller sizes are made by the laptop when first watched (H.264 + stereo AAC, in 6 s pieces, starting where you are, so seeking works) and kept; only what was watched is stored, in the user's cache folder (`%LOCALAPPDATA%\DPersonal\cache`), encrypted for private. **Auto** plays the original unless the phone says its connection is too slow for it (Chrome/Android; Safari doesn't tell), and falls back to a converted copy when the browser can't play the file or its sound (HEVC, AC-3/DTS, MKV, AVI ...). Settings → **Phone video kept for / limit** controls how long and how much is kept (7 days and 5 GB by default); the least recently watched goes first, and **Clear now** deletes it all. The laptop uses the CPU while converting (two videos at most at the same time). A video the laptop hasn't looked at yet (a few seconds after it opens) can't be converted.
+
 ## Games (private, Windows only)
 
 Needs [VeraCrypt](https://veracrypt.io). **Games → Add game ▾** → from a folder or a ZIP/RAR (or drop one): each game goes into its own VeraCrypt container (NTFS, game size + 20%) inside the private vault; archives are extracted straight into it. Creating a container asks for admin once. The container password is derived from the vault key.

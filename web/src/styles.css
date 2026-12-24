@@ -137,8 +137,8 @@ h1 { font-size: 20px; margin: 0; }
 .vtime-row { display: flex; align-items: center; }
 .vclock { flex: 1; font-size: 14px; font-variant-numeric: tabular-nums; }
 .vclock span { color: #c5cad5; }
-.speed, .cc { font-size: 14px; font-weight: 600; }
-.cc.on { color: var(--accent); }
+.speed, .cc, .q { font-size: 14px; font-weight: 600; }
+.cc.on, .q.on { color: var(--accent); }
 /* Subtitles sit on the picture (--pic: its height, --below: the space under it), and above the controls while those show. */
 .cues { --low: calc(var(--below, 0px) + var(--pic, 0px) * .07); position: absolute; left: calc(16px + var(--sal)); right: calc(16px + var(--sar)); bottom: max(var(--low), var(--sab)); transition: bottom .2s; text-align: center; white-space: pre-line; pointer-events: none; color: #fff; font-size: clamp(16px, calc(var(--pic, 0px) * .06), 48px); font-weight: 600; line-height: 1.3; text-shadow: 0 0 3px #000, 1px 1px 1px #000, -1px -1px 1px #000, 1px -1px 1px #000, -1px 1px 1px #000; }
 .viewer.bar .cues { bottom: max(var(--low), calc(104px + var(--sab))); }

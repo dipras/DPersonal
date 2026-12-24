@@ -56,6 +56,9 @@ pub struct MediaInfo {
     pub dur: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub fps: f32,
+    /// Degrees the stored picture is turned when shown (90, 180, 270): phone videos. `w`/`h` are as shown.
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub rot: u16,
     /// As mpv names them: h264, hevc, av1, aac, ac3 ...
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub vcodec: String,
@@ -64,6 +67,10 @@ pub struct MediaInfo {
     pub vprofile: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub acodec: String,
+}
+
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
 }
 
 fn is_zero(v: &f32) -> bool {

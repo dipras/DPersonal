@@ -55,6 +55,7 @@ impl App {
         let lib_path = self.shared.library().root.display().to_string();
         let mut quit = false;
         let mut change_lib = false;
+        let mut clear_cache = false;
         let importing = self.shared.importing.load(Ordering::SeqCst);
         modal(ctx, "settings", 400.0, |ui| {
             ui.horizontal(|ui| {
@@ -205,6 +206,33 @@ impl App {
                         }
                     }
                 }
+                // Phone video: converted on the laptop when a phone picks a smaller size, kept for a while.
+                ui.label(RichText::new("Smaller sizes made for phones are kept this long after they were last watched. Originals are never touched.").color(MUTED).small());
+                row(ui, "Phone video kept for", |ui| {
+                    egui::ComboBox::from_id_salt("cache_days").selected_text(cache_days_label(form.cache_days)).show_ui(ui, |ui| {
+                        for d in [1, 3, 7, 14, 30, 0] {
+                            save |= ui.selectable_value(&mut form.cache_days, d, cache_days_label(d)).changed();
+                        }
+                    });
+                });
+                row(ui, "Phone video limit", |ui| {
+                    egui::ComboBox::from_id_salt("cache_mb").selected_text(cache_mb_label(form.cache_mb)).show_ui(ui, |ui| {
+                        for mb in [1024, 2048, 5120, 10240, 20480, 51200, 0] {
+                            save |= ui.selectable_value(&mut form.cache_mb, mb, cache_mb_label(mb)).changed();
+                        }
+                    });
+                });
+                if form.cache_at.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+                    form.cache_stat = Some(crate::transcode::stats(self.shared.transcoder.dir()));
+                    form.cache_at = Some(std::time::Instant::now());
+                }
+                let (files, bytes) = form.cache_stat.unwrap_or_default();
+                row(ui, "Converted video stored", |ui| {
+                    if ui.add_enabled(files > 0, link("Clear now")).on_hover_text("Delete the converted copies. They are made again when a phone asks.").clicked() {
+                        clear_cache = true;
+                    }
+                    ui.label(RichText::new(if files == 0 { "nothing".to_string() } else { fmt_size(bytes) }).color(MUTED));
+                });
                 row(ui, "Network password", |ui| {
                     let label = if form.edit_net { "Cancel" } else if form.has_net_pw { "Change" } else { "Set" };
                     if ui.add(link(label)).clicked() {
@@ -317,11 +345,21 @@ impl App {
                 let mut c = self.shared.config.lock().unwrap();
                 c.auto_lock_minutes = form.auto_lock;
                 c.delete_after_import = form.delete_after;
+                c.transcode_ttl_days = form.cache_days;
+                c.transcode_cap_mb = form.cache_mb;
             }
             if let Err(e) = self.shared.save_config() {
                 form.msg = format!("{e:#}");
                 form.ok = false;
             }
+        }
+        if clear_cache {
+            let (files, bytes) = self.shared.transcoder.clear();
+            if let Some(f) = &mut self.settings {
+                f.cache_stat = None;
+                f.cache_at = None;
+            }
+            self.toast(format!("Deleted {files} converted segments ({})", fmt_size(bytes)));
         }
         if set_net_pw {
             self.save_net_password();
@@ -492,5 +530,20 @@ fn qr(ui: &mut egui::Ui, text: &str, size: f32) {
             let r = Rect::from_min_size(rect.min + vec2(x * m, y * m), vec2(m + 0.3, m + 0.3));
             painter.rect_filled(r, 0.0, Color32::BLACK);
         }
+    }
+}
+
+fn cache_days_label(d: u32) -> String {
+    match d {
+        0 => "until the limit".into(),
+        1 => "1 day".into(),
+        d => format!("{d} days"),
+    }
+}
+
+fn cache_mb_label(mb: u64) -> String {
+    match mb {
+        0 => "no limit".into(),
+        mb => format!("{} GB", mb / 1024),
     }
 }

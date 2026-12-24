@@ -299,7 +299,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
 
       {isVideo && video && (
         <div className={'vfoot fade' + (bar ? '' : ' hidden')}>
-          <VideoControls key={item.id} v={video} subs={subs} visible={bar} setVisible={setBar} onFullscreen={toggleFullscreen} />
+          <VideoControls key={item.id} item={item} v={video} subs={subs} visible={bar} setVisible={setBar} onFullscreen={toggleFullscreen} />
         </div>
       )}
     </div>

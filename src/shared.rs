@@ -435,6 +435,8 @@ pub struct Shared {
     pub quit: AtomicBool,
     /// Bumped when the library password changes: every phone logs in again.
     pub web_gen: AtomicU64,
+    /// Converted video for phones (see transcode.rs).
+    pub transcoder: crate::transcode::Transcoder,
 }
 
 impl Shared {
@@ -458,6 +460,7 @@ impl Shared {
             window_open: AtomicBool::new(false),
             quit: AtomicBool::new(false),
             web_gen: AtomicU64::new(0),
+            transcoder: crate::transcode::Transcoder::new(Config::cache_dir().join("transcode")),
         }
     }
 
@@ -468,6 +471,7 @@ impl Shared {
         let cfg = Config { library_path: dir.join("lib"), vault_path: dir.join("old-vault"), ..Default::default() };
         s.config = Mutex::new(cfg);
         s.config_path = dir.join("config.json");
+        s.transcoder = crate::transcode::Transcoder::new(dir.join("cache"));
         s
     }
 
