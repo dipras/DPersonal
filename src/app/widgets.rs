@@ -140,8 +140,16 @@ pub(super) fn chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 /// Segmented control; the highlight slides to the picked value. Returns the newly picked value.
 pub(super) fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, current: T, options: &[(T, String)]) -> Option<T> {
+    segmented_at(ui, current, options).0
+}
+
+/// `segmented`, and where the highlight is drawn together with the picked button (None when nothing is picked).
+fn segmented_at<T: PartialEq + Copy>(ui: &mut egui::Ui, current: T, options: &[(T, String)]) -> (Option<T>, Option<(Rect, Rect)>) {
     let mut picked = None;
-    let id = ui.id().with("segmented");
+    let mut placed = None;
+    // `ui.id()` is the same for every `ui.horizontal` of a panel. Two controls on a page (the tabs and All / Any)
+    // would animate each other's highlight and never settle, so the options tell them apart.
+    let id = ui.id().with(("segmented", options.iter().map(|(_, label)| label.as_str()).collect::<Vec<_>>()));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let w = &mut ui.visuals_mut().widgets;
@@ -167,9 +175,10 @@ pub(super) fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, current: T, opti
             let w = ui.ctx().animate_value_with_time(id.with("w"), r.width(), 0.16);
             let rect = Rect::from_min_size(pos2(x, r.top() + 1.0), vec2(w, r.height() - 2.0));
             ui.painter().set(highlight, egui::Shape::rect_filled(rect, 7.0, SURFACE2));
+            placed = Some((rect, r));
         }
     });
-    picked
+    (picked, placed)
 }
 
 /// Centered window over a dimmed page.
@@ -284,5 +293,51 @@ pub(super) fn truncate(s: &str, max: usize) -> String {
     } else {
         let t: String = s.chars().take(max.saturating_sub(1)).collect();
         format!("{t}…")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tabs and All / Any as they sit in the top bar of the albums home. Each returns (highlight, picked button).
+    fn bar(ctx: &egui::Context, time: f64, tab: u8, all: u8) -> ((Rect, Rect), (Rect, Rect)) {
+        let raw = egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 200.0))), ..Default::default() };
+        let tabs = [(0u8, "Library".to_string()), (1, "Private".to_string()), (2, "Games".to_string())];
+        let any = [(1u8, "All".to_string()), (0, "Any".to_string())];
+        let (mut a, mut b) = (None, None);
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| a = segmented_at(ui, tab, &tabs).1);
+                ui.horizontal_wrapped(|ui| b = segmented_at(ui, all, &any).1);
+            });
+        });
+        (a.unwrap(), b.unwrap())
+    }
+
+    fn settled(ctx: &egui::Context, from: f64, tab: u8, all: u8) -> ((Rect, Rect), (Rect, Rect)) {
+        let mut out = None;
+        for i in 0..40 {
+            out = Some(bar(ctx, from + i as f64 * 0.05, tab, all));
+        }
+        out.unwrap()
+    }
+
+    fn assert_on(what: &str, (highlight, button): (Rect, Rect)) {
+        assert!((highlight.left() - button.left()).abs() < 0.5, "{what}: highlight at {highlight:?}, button at {button:?}");
+        assert!((highlight.width() - button.width()).abs() < 0.5, "{what}: highlight at {highlight:?}, button at {button:?}");
+    }
+
+    #[test]
+    fn two_controls_in_one_panel_keep_their_own_highlight() {
+        let ctx = egui::Context::default();
+        let (tabs, any) = settled(&ctx, 0.0, 0, 0);
+        assert_on("tabs", tabs);
+        assert_on("all/any", any);
+
+        // Picking another value slides each to its new button, and they stay apart.
+        let (tabs, any) = settled(&ctx, 10.0, 2, 1);
+        assert_on("tabs after a pick", tabs);
+        assert_on("all/any after a pick", any);
     }
 }
