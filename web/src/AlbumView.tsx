@@ -5,9 +5,11 @@ import { IconBack, IconClose, IconMore, Spinner } from './icons';
 import { exitSelection, unwindLayers, useSelectionLayer } from './modal';
 import { emptyFilter, matchesItem, tagCounts, type Filter } from './filters';
 import TagBar from './TagBar';
+import ItemRow from './ItemRow';
 import Tile from './Tile';
-import { SortButton, sortItems, useSort } from './sort';
+import { SortButton, itemDate, sortItems, useSort } from './sort';
 import { onUploadFinished } from './uploadQueue';
+import { ViewButton, useView } from './view';
 import Viewer from './Viewer';
 
 interface Props {
@@ -52,6 +54,7 @@ export default function AlbumView(p: Props) {
   useEffect(() => onUploadFinished(load), [load]);
 
   const sort = useSort();
+  const rows = useView() === 'list';
   const album = lib?.albums.find((a) => a.id === p.albumId);
   const name = isUnsorted ? 'Unsorted' : album?.name ?? p.name;
   const list = useMemo(() => sortItems((items ?? []).filter((i) => (kind === 'all' || i.kind === kind) && matchesItem(i, filter)), sort), [items, kind, filter, sort]);
@@ -97,6 +100,7 @@ export default function AlbumView(p: Props) {
             <div className="title-name">{name}</div>
             {items && <div className="title-sub">{list.length} item{list.length === 1 ? '' : 's'}</div>}
           </div>
+          <ViewButton />
           <SortButton />
           {!isUnsorted && !p.readOnly && <button className="icon-btn" onClick={menu} aria-label="Album actions" disabled={!album}><IconMore /></button>}
         </header>
@@ -117,12 +121,15 @@ export default function AlbumView(p: Props) {
       {err && <p className="error pad">{err}</p>}
       {items && list.length === 0 && <p className="muted pad">Nothing here.</p>}
 
-      <div className="grid tiles">
-        {list.map((it, i) => (
-          <Tile key={it.id} item={it} selecting={sel !== null} selected={!!sel?.has(it.id)}
-            onTap={() => (sel ? toggle(it.id) : p.openViewer(i))}
-            onLong={() => { if (!p.readOnly) { if (sel) toggle(it.id); else itemMenu(it, p.albumId, { done: afterEdit, select: () => startSelecting(it.id) }); } }} />
-        ))}
+      <div className={rows ? 'list' : 'grid tiles'}>
+        {list.map((it, i) => {
+          const common = {
+            item: it, selecting: sel !== null, selected: !!sel?.has(it.id),
+            onTap: () => (sel ? toggle(it.id) : p.openViewer(i)),
+            onLong: () => { if (!p.readOnly) { if (sel) toggle(it.id); else itemMenu(it, p.albumId, { done: afterEdit, select: () => startSelecting(it.id) }); } },
+          };
+          return rows ? <ItemRow key={it.id} {...common} date={itemDate(it, sort)} /> : <Tile key={it.id} {...common} />;
+        })}
       </div>
 
       {sel && (

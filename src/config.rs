@@ -34,6 +34,9 @@ pub struct Config {
     pub sort_desc: bool,
     /// The "Continue watching" row on the albums home is folded away to its title.
     pub continue_collapsed: bool,
+    /// Albums and media, in the public library and in private (the games page has its own).
+    pub library_view: ViewMode,
+    pub game_view: ViewMode,
     /// Phone quality: converted video is kept this many days after it was last watched (0 = until the size limit).
     pub transcode_ttl_days: u32,
     /// ... and at most this many MB in total; the least recently watched goes first.
@@ -66,6 +69,17 @@ pub enum SortBy {
     /// The file's own date (last modified before import).
     Date,
     Name,
+}
+
+/// How a page lays out its albums, media or games.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewMode {
+    /// Pictures side by side, the name only under the pointer.
+    #[default]
+    Grid,
+    /// One row each: a small picture, the name, and what the grid leaves out (size, date, length ...).
+    List,
 }
 
 /// What the games page is ordered by.
@@ -125,6 +139,8 @@ impl Default for Config {
             sort_by: SortBy::Added,
             sort_desc: true,
             continue_collapsed: false,
+            library_view: ViewMode::Grid,
+            game_view: ViewMode::Grid,
             transcode_ttl_days: 7,
             transcode_cap_mb: 5 * 1024,
             check_updates: true,
@@ -204,6 +220,23 @@ mod tests {
         let folded = Config { continue_collapsed: true, ..Config::default() };
         folded.save(&path).unwrap();
         assert!(Config::load(&path).continue_collapsed);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn view_modes_default_to_grid_and_persist_separately() {
+        // A config written before the list view existed keeps the grid everywhere.
+        let old: Config = serde_json::from_str(r#"{"sort_desc": false}"#).unwrap();
+        assert_eq!((old.library_view, old.game_view), (ViewMode::Grid, ViewMode::Grid));
+
+        // Written as words, so the file stays readable and a typo can't turn into another mode.
+        let list = serde_json::to_string(&ViewMode::List).unwrap();
+        assert_eq!(list, "\"list\"");
+
+        let path = std::env::temp_dir().join(format!("dpv-cfg-{}", crate::crypto::random_id())).join("config.json");
+        Config { library_view: ViewMode::List, ..Config::default() }.save(&path).unwrap();
+        let back = Config::load(&path);
+        assert_eq!((back.library_view, back.game_view), (ViewMode::List, ViewMode::Grid));
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

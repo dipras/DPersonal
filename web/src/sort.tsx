@@ -48,6 +48,9 @@ export function sortItems<T extends Item>(items: T[], s: Sort): T[] {
   });
 }
 
+/** The date a list shows for an item: the one it is sorted by (added to the library, or the file's own date). */
+export const itemDate = (i: Item, s: Sort) => (s.by === 'added' ? i.added : i.modified);
+
 /** Albums by their newest media (`updated`) or by name. */
 export function sortCards<T extends { name: string; updated: number }>(cards: T[], s: Sort): T[] {
   const dir = s.desc ? -1 : 1;

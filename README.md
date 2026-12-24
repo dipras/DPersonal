@@ -125,7 +125,7 @@ On Windows, *Update now* downloads `dpersonal-setup.exe`, verifies its SHA-256 a
 ## Features
 
 ### Browse, sort and tag
-- Albums and media in a grid; **sort** by recently added, first added, newest, oldest or name (natural order, so `IMG_2` comes before `IMG_10`). The same menu exists on the phone, and the choice is remembered.
+- Albums and media in a grid; **sort** by recently added, first added, newest, oldest or name (natural order, so `IMG_2` comes before `IMG_10`). The same menu exists on the phone, and the choice is remembered. The button next to it switches between the **grid** and a **list**: one row per album or file, with a small picture, the name, what it is (video length and resolution, photo size, its tags) and its size and date (the date the list is sorted by). It applies to the library and to private, on the laptop and on the phone, and each remembers its own choice. On a narrow phone the albums list leaves the date out.
 - **Tags**: *Tags ▾* lists every tag, most used first, with the number of results each would leave. Click for "has", **Exclude** (or right-click) for "not", and pick *All* or *Any* when you use several. Games have their own tags with the same filter.
 - **Video tiles preview themselves.** Every video gets a thumbnail and a six-frame filmstrip shortly after import. Move the pointer across a tile on the desktop to scrub through it; on the phone, hold a tile to play it. Tiles also show the length and `4K` / `1080p` / `720p` badges.
 
@@ -156,7 +156,7 @@ Each game gets its own container inside the private vault, with a password deriv
 
 To add many at once, use **+ Add → Many games from a folder…** (every subfolder and ZIP/RAR/7z in the folder you pick is a game), **Several ZIP / RAR / 7z…**, or drop several folders or archives on the Games tab. You review what was found (names, main exe, what to skip, tags for all of them) and the games are added one after the other, with an admin prompt for each. A game that fails doesn't stop the rest.
 
-The sort button on the Games tab orders the games by recently played (the default; games never played come last, by name), recently added, first added, name or size, and the choice is remembered separately from the library's.
+The sort button on the Games tab orders the games by recently played (the default; games never played come last, by name), recently added, first added, name or size, and the choice is remembered separately from the library's. Games also have the grid | list switch: the list is a row per game with its last played time, size and tags, and Play, Stop and the ⋯ menu always at hand.
 
 ## Phone access
 

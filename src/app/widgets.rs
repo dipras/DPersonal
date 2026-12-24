@@ -19,6 +19,145 @@ pub(super) fn grid_metrics(avail: f32) -> (usize, f32) {
     (cols, ((avail - GRID_GAP * (cols as f32 - 1.0)) / cols as f32).floor())
 }
 
+// ------------------------------------------------------------ list view
+
+/// Space between list rows.
+pub(super) const ROW_GAP: f32 = 2.0;
+pub(super) const MEDIA_ROW_H: f32 = 56.0;
+pub(super) const ALBUM_ROW_H: f32 = 64.0;
+pub(super) const GAME_ROW_H: f32 = 72.0;
+/// Right-aligned columns of a row.
+const SIZE_COL: f32 = 84.0;
+const DATE_COL: f32 = 100.0;
+
+/// Which columns a list row of this width has room for: (size, date). The name keeps the rest, and the second
+/// line under it says the same things in words.
+pub(super) fn list_columns(avail: f32) -> (bool, bool) {
+    (avail >= 480.0, avail >= 600.0)
+}
+
+/// Width taken by the columns at the right of a row, with the gap before them.
+pub(super) fn columns_width((size, date): (bool, bool)) -> f32 {
+    let w = if size { SIZE_COL } else { 0.0 } + if date { DATE_COL } else { 0.0 };
+    if w > 0.0 {
+        w + 12.0
+    } else {
+        0.0
+    }
+}
+
+/// Paints the size and date columns at the right edge of `rect` (right-aligned, centred on the row).
+pub(super) fn paint_columns(painter: &egui::Painter, rect: Rect, cols: (bool, bool), size: &str, date: &str) {
+    let mut right = rect.right() - 12.0;
+    for (on, w, text) in [(cols.1, DATE_COL, date), (cols.0, SIZE_COL, size)] {
+        if !on {
+            continue;
+        }
+        let g = painter.layout_no_wrap(text.to_string(), FontId::proportional(12.5), MUTED);
+        painter.galley(pos2(right - g.size().x, rect.center().y - g.size().y / 2.0), g, MUTED);
+        right -= w;
+    }
+}
+
+/// Grid | list switch for a toolbar that fills from the right (the list button is added first so it ends up
+/// second). Returns a newly picked mode.
+pub(super) fn view_toggle(ui: &mut egui::Ui, now: crate::config::ViewMode) -> Option<crate::config::ViewMode> {
+    use crate::config::ViewMode::{Grid, List};
+    let mut picked = None;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (mode, ico, tip) in [(List, Ico::List, "List: size, date and length next to each name"), (Grid, Ico::Grid, "Grid: pictures only")] {
+            let on = mode == now;
+            let r = ui.add(egui::Button::new("").min_size(vec2(30.0, 30.0)).fill(if on { SURFACE2 } else { Color32::TRANSPARENT }));
+            paint_icon(ui.painter(), ico, r.rect.center(), 14.0, if on || r.hovered() { TEXT } else { MUTED });
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() && !on {
+                picked = Some(mode);
+            }
+        }
+    });
+    picked
+}
+
+/// Local calendar date of a Unix time: (year, month 1-12, day).
+fn local_date(ts: u64) -> Option<(i32, u8, u8)> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
+        let t = time::OffsetDateTime::from_unix_timestamp(i64::try_from(ts).ok()?).ok()?;
+        let utc = SYSTEMTIME {
+            wYear: u16::try_from(t.year()).ok()?,
+            wMonth: u8::from(t.month()).into(),
+            wDayOfWeek: 0,
+            wDay: t.day().into(),
+            wHour: t.hour().into(),
+            wMinute: t.minute().into(),
+            wSecond: t.second().into(),
+            wMilliseconds: 0,
+        };
+        // SAFETY: both pointers are to live SYSTEMTIMEs; a null zone means the current one.
+        let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+        let ok = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) };
+        (ok != 0).then(|| (i32::from(local.wYear), local.wMonth as u8, local.wDay as u8))
+    }
+    #[cfg(not(windows))]
+    {
+        let t = libc::time_t::try_from(ts).ok()?;
+        // SAFETY: `tm` is plain data, and localtime_r only writes to it.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            return None;
+        }
+        Some((tm.tm_year + 1900, (tm.tm_mon + 1) as u8, tm.tm_mday as u8))
+    }
+}
+
+pub(super) fn format_date(y: i32, m: u8, d: u8) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    format!("{d} {} {y}", MONTHS[usize::from(m.clamp(1, 12)) - 1])
+}
+
+/// "12 Mar 2026" in the computer's time zone; empty for 0 (no date known).
+pub(super) fn fmt_date(ts: u64) -> String {
+    if ts == 0 {
+        return String::new();
+    }
+    local_date(ts).map(|(y, m, d)| format_date(y, m, d)).unwrap_or_default()
+}
+
+/// The date a list shows for an item: the one it is sorted by (added to the library, or the file's own date).
+pub(super) fn item_date(it: &Item, by: crate::config::SortBy) -> u64 {
+    match by {
+        crate::config::SortBy::Added => it.added,
+        _ => it.modified,
+    }
+}
+
+/// Second line of a media row: "Video · 1080p · 4:32", "Photo · 4032 × 3024", then its own tags.
+pub(super) fn media_detail(it: &Item) -> String {
+    let info = it.media.as_ref().filter(|m| m.w > 0);
+    let mut parts: Vec<String> = Vec::new();
+    match it.kind {
+        Kind::Video => {
+            parts.push("Video".into());
+            if let Some(m) = info {
+                parts.extend(m.label().map(str::to_string));
+                if m.dur > 0.0 {
+                    parts.push(fmt_time(f64::from(m.dur)));
+                }
+            }
+        }
+        Kind::Image => {
+            parts.push("Photo".into());
+            if let Some(m) = info {
+                parts.push(format!("{} × {}", m.w, m.h));
+            }
+        }
+    }
+    parts.extend(it.tags.iter().map(|t| format!("#{t}")));
+    parts.join("  ·  ")
+}
+
 /// Add-tag icon that unfolds into a field with suggestions. Returns a tag to add.
 pub(super) fn tag_input(ui: &mut egui::Ui, all_tags: &[String], existing: &[String], input: &mut String) -> Option<String> {
     let mut out = None;
@@ -345,6 +484,89 @@ mod tests {
     fn assert_on(what: &str, (highlight, button): (Rect, Rect)) {
         assert!((highlight.left() - button.left()).abs() < 0.5, "{what}: highlight at {highlight:?}, button at {button:?}");
         assert!((highlight.width() - button.width()).abs() < 0.5, "{what}: highlight at {highlight:?}, button at {button:?}");
+    }
+
+    /// One frame of the grid | list switch in a toolbar filling from the right. Returns what it picked and where its buttons are.
+    fn toggle_frame(ctx: &egui::Context, now: crate::config::ViewMode, events: Vec<egui::Event>) -> (Option<crate::config::ViewMode>, Rect) {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 120.0))), events, ..Default::default() };
+        let mut out = (None, Rect::NOTHING);
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    out.0 = view_toggle(ui, now);
+                    out.1 = ui.min_rect();
+                });
+            });
+        });
+        out
+    }
+
+    #[test]
+    fn view_toggle_picks_the_other_mode_and_ignores_the_current_one() {
+        use crate::config::ViewMode::{Grid, List};
+        let ctx = egui::Context::default();
+        let (_, span) = toggle_frame(&ctx, Grid, vec![]);
+        assert!(span.width() > 60.0, "{span:?}");
+        // Added list first, so it is the right-hand button; the grid button is the one before it.
+        let (list_at, grid_at) = (pos2(span.right() - 15.0, span.center().y), pos2(span.right() - 47.0, span.center().y));
+
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let click = |now, pos| {
+            let ctx = egui::Context::default();
+            toggle_frame(&ctx, now, vec![egui::Event::PointerMoved(pos)]);
+            toggle_frame(&ctx, now, vec![button(pos, true)]);
+            toggle_frame(&ctx, now, vec![button(pos, false)]).0
+        };
+        assert_eq!(click(Grid, list_at), Some(List));
+        assert_eq!(click(List, grid_at), Some(Grid));
+        // The mode already shown is not "picked" again.
+        assert_eq!(click(Grid, grid_at), None);
+        assert_eq!(click(List, list_at), None);
+    }
+
+    #[test]
+    fn list_rows_drop_columns_before_the_name_gets_cramped() {
+        assert_eq!(list_columns(300.0), (false, false));
+        assert_eq!(list_columns(480.0), (true, false));
+        assert_eq!(list_columns(700.0), (true, true));
+        assert_eq!(columns_width((false, false)), 0.0);
+        assert!(columns_width((true, true)) > columns_width((true, false)));
+        assert!(columns_width((true, false)) > 0.0);
+    }
+
+    #[test]
+    fn dates_read_day_month_year_and_stay_within_a_day_of_utc() {
+        assert_eq!(format_date(2026, 3, 5), "5 Mar 2026");
+        assert_eq!(format_date(1999, 12, 31), "31 Dec 1999");
+        assert_eq!(fmt_date(0), "", "no date known");
+
+        // The local date can only differ from the UTC one by the time zone.
+        let ts = 1_773_000_000u64;
+        let (y, m, d) = local_date(ts).expect("a local date");
+        let local = time::Date::from_calendar_date(y, time::Month::try_from(m).unwrap(), d).unwrap();
+        let utc = time::OffsetDateTime::from_unix_timestamp(ts as i64).unwrap().date();
+        assert!((local - utc).whole_days().abs() <= 1, "{local} vs {utc}");
+    }
+
+    fn item(json: &str) -> Item {
+        let base = r#""id":"a","name":"x","mime":"","size":1,"added":10,"modified":20,"sha256":"""#;
+        serde_json::from_str(&format!("{{{base},{json}}}")).unwrap()
+    }
+
+    #[test]
+    fn media_rows_say_what_the_file_is_and_dates_follow_the_sort() {
+        // Not looked at yet: only the kind.
+        assert_eq!(media_detail(&item(r#""kind":"video""#)), "Video");
+        assert_eq!(media_detail(&item(r#""kind":"image""#)), "Photo");
+        let video = item(r#""kind":"video","media":{"w":1920,"h":1080,"dur":272.4}"#);
+        assert_eq!(media_detail(&video), "Video  ·  1080p  ·  4:32");
+        let photo = item(r#""kind":"image","media":{"w":4032,"h":3024},"tags":["beach","sun"]"#);
+        assert_eq!(media_detail(&photo), "Photo  ·  4032 × 3024  ·  #beach  ·  #sun");
+        // Looked at, but unreadable (w == 0): treated as unknown.
+        assert_eq!(media_detail(&item(r#""kind":"video","media":{"w":0,"h":0}"#)), "Video");
+
+        use crate::config::SortBy::{Added, Date, Name};
+        assert_eq!((item_date(&video, Added), item_date(&video, Date), item_date(&video, Name)), (10, 20, 20));
     }
 
     #[test]

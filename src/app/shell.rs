@@ -66,6 +66,7 @@ impl App {
                 });
             });
             self.ui_sort(ui);
+            self.ui_view_toggle(ui);
             let find = self.find_pressed(ui.ctx());
             let (text, hint) = if home { (&mut self.album_query, "Search") } else { (&mut self.query, "Search files") };
             if fold_field(ui, if home { "search_home" } else { "search_files" }, Ico::Search, "Search (Ctrl+F)", text, hint, 220.0, find).is_some_and(|r| r.changed()) {

@@ -1,4 +1,4 @@
-//! Games page (cover grid, own tag filter) and its dialogs.
+//! Games page (cover grid or list, own tag filter) and its dialogs.
 
 use super::*;
 
@@ -137,6 +137,14 @@ impl App {
         self.reload_items();
     }
 
+    /// Grid | list switch of the games page; saved apart from the one for media.
+    fn ui_game_view_toggle(&mut self, ui: &mut egui::Ui) {
+        let Some(mode) = view_toggle(ui, self.game_view) else { return };
+        self.game_view = mode;
+        self.shared.config.lock().unwrap().game_view = mode;
+        let _ = self.shared.save_config();
+    }
+
     fn game_visible(&self, g: &Game, q: &str) -> bool {
         let text_ok = q.is_empty() || g.name.to_lowercase().contains(q) || g.tags.iter().any(|t| t.contains(q));
         text_ok && self.game_filter.matches(&g.tags)
@@ -187,6 +195,7 @@ impl App {
                         .on_hover_text("Or drop game folders, ZIP, RAR or 7z files here");
                     });
                     self.ui_game_sort(ui);
+                    self.ui_game_view_toggle(ui);
                     let find = self.find_pressed(ui.ctx());
                     fold_field(ui, "search_games", Ico::Search, "Search (Ctrl+F)", &mut self.game_query, "Search", 220.0, find);
                 });
@@ -260,6 +269,18 @@ impl App {
             }
             if shown.is_empty() {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("No matching games.").color(MUTED)));
+                return;
+            }
+            if self.game_view == crate::config::ViewMode::List {
+                ui.spacing_mut().item_spacing = vec2(0.0, ROW_GAP);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, GAME_ROW_H, shown.len(), |ui, range| {
+                    let w = ui.available_width();
+                    for g in &shown[range] {
+                        if let Some(a) = self.game_row(ui, g, mounts.get(&g.id).copied(), w) {
+                            act = Some(a);
+                        }
+                    }
+                });
                 return;
             }
             let (cols, w, cover_h, h) = game_metrics(ui.available_width());
@@ -363,29 +384,11 @@ impl App {
         let painter = ui.painter_at(rect.expand(2.0));
         let cover = Rect::from_min_size(rect.min, vec2(w, cover_h));
 
-        // Cover: chosen image (cropped), else the exe icon on a tinted card, else the initial.
-        painter.rect_filled(cover, 10.0, SURFACE2);
-        let mut drawn = g.cover.as_deref().is_some_and(|t| self.draw_thumb(&painter, cover, 10.0, t));
-        if !drawn {
-            if let Some(t) = g.icon.as_deref() {
-                painter.rect_filled(cover, 10.0, Color32::from_rgb(26, 33, 44));
-                let side = (cover.width() * 0.5).min(128.0);
-                drawn = self.draw_fit(&painter, Rect::from_center_size(cover.center(), vec2(side, side)), t);
-            }
-        }
-        if !drawn {
-            let initial = g.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-            painter.text(cover.center(), Align2::CENTER_CENTER, initial, FontId::proportional(cover.width() * 0.32), SURFACE3);
-        }
+        self.draw_game_cover(&painter, cover, 10.0, g);
 
         // Status pill.
         if let Some(m) = mount {
-            let (text, color) = match m.state {
-                MountState::Mounting => ("Starting…".to_string(), MUTED),
-                MountState::Running => (format!("Running · {}:", m.letter), OK),
-                MountState::Browsing => (format!("Open · {}:", m.letter), ACCENT),
-                MountState::Unmounting => ("Closing…".to_string(), MUTED),
-            };
+            let (text, color) = mount_status(m);
             let gal = painter.layout_no_wrap(text, FontId::proportional(12.0), color);
             let r = Rect::from_min_size(cover.min + vec2(8.0, 8.0), gal.size() + vec2(14.0, 6.0));
             painter.rect_filled(r, r.height() / 2.0, Color32::from_black_alpha(200));
@@ -428,10 +431,44 @@ impl App {
 
         // ⋯ menu (top right), also on right-click.
         let menu_rect = Rect::from_min_size(pos2(cover.right() - 38.0, cover.top() + 6.0), vec2(32.0, 28.0));
+        act = self.game_menus(ui, &resp, g, mount, menu_rect, true).or(act);
+
+        // Title, meta, tags.
+        painter.galley(pos2(rect.left(), cover.bottom() + 7.0), one_line(&painter, &g.name, 14.5, TEXT, w), TEXT);
+        let mut meta = g.last_played.map(fmt_ago).unwrap_or_else(|| "Never played".into());
+        meta += &format!("  ·  {}", fmt_size(g.content));
+        if !g.tags.is_empty() {
+            meta += &format!("  ·  {}", g.tags.join(", "));
+        }
+        painter.galley(pos2(rect.left(), cover.bottom() + 27.0), one_line(&painter, &meta, 12.5, MUTED, w), MUTED);
+        act
+    }
+
+    /// Cover: the chosen image (cropped), else the exe icon on a tinted card, else the initial.
+    fn draw_game_cover(&mut self, painter: &egui::Painter, cover: Rect, radius: f32, g: &Game) {
+        painter.rect_filled(cover, radius, SURFACE2);
+        let mut drawn = g.cover.as_deref().is_some_and(|t| self.draw_thumb(painter, cover, radius, t));
+        if !drawn {
+            if let Some(t) = g.icon.as_deref() {
+                painter.rect_filled(cover, radius, Color32::from_rgb(26, 33, 44));
+                let side = (cover.width() * 0.5).min(128.0);
+                drawn = self.draw_fit(painter, Rect::from_center_size(cover.center(), vec2(side, side)), t);
+            }
+        }
+        if !drawn {
+            let initial = g.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            painter.text(cover.center(), Align2::CENTER_CENTER, initial, FontId::proportional(cover.width() * 0.32), SURFACE3);
+        }
+    }
+
+    /// The ⋯ button (at `menu_rect`), the right-click menu and the double click of a game's card or row.
+    /// `dark`: the button sits on a picture.
+    fn game_menus(&mut self, ui: &mut egui::Ui, resp: &egui::Response, g: &Game, mount: Option<games::Mount>, menu_rect: Rect, dark: bool) -> Option<GameAct> {
+        let mut act = None;
         let (vc_ok, all_tags) = (self.vc_ok, self.game_tags.clone());
         let input = &mut self.game_tag_input;
         ui.scope_builder(egui::UiBuilder::new().max_rect(menu_rect), |ui| {
-            ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::from_black_alpha(150);
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = if dark { Color32::from_black_alpha(150) } else { Color32::TRANSPARENT };
             // Opens on click and stays until a click elsewhere (a hover-driven menu closed when the pointer left the button).
             let id = ui.make_persistent_id(("game_menu", &g.id));
             let button = ui.add_sized(vec2(32.0, 28.0), egui::Button::new(RichText::new(icon::MORE).size(15.0)));
@@ -454,16 +491,67 @@ impl App {
         if resp.double_clicked() && mount.is_none() && self.vc_ok {
             act = Some(GameAct::Play(g.clone()));
         }
+        act
+    }
 
-        // Title, meta, tags.
-        painter.galley(pos2(rect.left(), cover.bottom() + 7.0), one_line(&painter, &g.name, 14.5, TEXT, w), TEXT);
+    /// A game as a row: small cover, name over last played / size / tags, then its status, Play or Stop, and ⋯.
+    fn game_row(&mut self, ui: &mut egui::Ui, g: &Game, mount: Option<games::Mount>, width: f32) -> Option<GameAct> {
+        let mut act = None;
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, GAME_ROW_H), Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return None;
+        }
+        let painter = ui.painter_at(rect);
+        let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), ui.rect_contains_pointer(rect), 0.12);
+        painter.rect_filled(rect, 8.0, Color32::from_white_alpha((10.0 * hover) as u8));
+
+        let cover_h = GAME_ROW_H - 12.0;
+        let cover = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 6.0), vec2((cover_h * 0.75).floor(), cover_h));
+        self.draw_game_cover(&painter, cover, 6.0, g);
+
+        // Right to left: ⋯, the buttons, the status.
+        let more = Rect::from_center_size(pos2(rect.right() - 28.0, rect.center().y), vec2(32.0, 28.0));
+        let mut x = more.left() - 8.0;
+        let mut place = |w: f32| {
+            let r = Rect::from_min_size(pos2(x - w, rect.center().y - 15.0), vec2(w, 30.0));
+            x = r.left() - 6.0;
+            r
+        };
+        let state = mount.map(|m| m.state);
+        let busy = matches!(state, Some(MountState::Mounting | MountState::Unmounting));
+        let open = matches!(state, Some(MountState::Browsing));
+        if busy {
+            let r = place(30.0);
+            painter.text(r.center(), Align2::CENTER_CENTER, "…", FontId::proportional(18.0), MUTED);
+        } else if mount.is_some() {
+            if ui.put(place(64.0), egui::Button::new("Stop")).on_hover_text("Unmount the game drive").clicked() {
+                act = Some(GameAct::Stop(g.id.clone()));
+            }
+            if open && ui.put(place(80.0), primary(&format!("{} Play", icon::PLAY))).clicked() {
+                act = Some(GameAct::Play(g.clone()));
+            }
+        } else if ui.add_enabled_ui(self.vc_ok, |ui| ui.put(place(92.0), primary(&format!("{}  Play", icon::PLAY)))).inner.clicked() {
+            act = Some(GameAct::Play(g.clone()));
+        }
+        if let Some(m) = mount {
+            let (text, color) = mount_status(m);
+            let gal = painter.layout_no_wrap(text, FontId::proportional(12.5), color);
+            painter.galley(pos2(x - gal.size().x, rect.center().y - gal.size().y / 2.0), gal.clone(), color);
+            x -= gal.size().x + 10.0;
+        }
+
+        let text_x = cover.right() + 14.0;
+        let room = (x - 8.0 - text_x).max(40.0);
         let mut meta = g.last_played.map(fmt_ago).unwrap_or_else(|| "Never played".into());
         meta += &format!("  ·  {}", fmt_size(g.content));
         if !g.tags.is_empty() {
             meta += &format!("  ·  {}", g.tags.join(", "));
         }
-        painter.galley(pos2(rect.left(), cover.bottom() + 27.0), one_line(&painter, &meta, 12.5, MUTED, w), MUTED);
-        act
+        let top = rect.center().y - 19.0;
+        painter.galley(pos2(text_x, top), one_line(&painter, &g.name, 14.5, TEXT, room), TEXT);
+        painter.galley(pos2(text_x, top + 21.0), one_line(&painter, &meta, 12.5, MUTED, room), MUTED);
+
+        self.game_menus(ui, &resp, g, mount, more, false).or(act)
     }
 
     /// Draw a texture scaled to fit inside `rect` (no cropping). Requests it if not loaded.
@@ -869,6 +957,16 @@ fn game_metrics(avail: f32) -> (usize, f32, f32, f32) {
     let w = ((avail - CARD_GAP * (cols as f32 - 1.0)) / cols as f32).floor();
     let cover_h = (w * 4.0 / 3.0).floor();
     (cols, w, cover_h, cover_h + 46.0)
+}
+
+/// What a mounted game's status pill (or list column) says, and in which colour.
+fn mount_status(m: games::Mount) -> (String, Color32) {
+    match m.state {
+        MountState::Mounting => ("Starting…".to_string(), MUTED),
+        MountState::Running => (format!("Running · {}:", m.letter), OK),
+        MountState::Browsing => (format!("Open · {}:", m.letter), ACCENT),
+        MountState::Unmounting => ("Closing…".to_string(), MUTED),
+    }
 }
 
 /// Game tag chip (no '#', so it doesn't look like a media tag).

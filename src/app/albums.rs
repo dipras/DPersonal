@@ -30,6 +30,14 @@ impl App {
         }
     }
 
+    /// Grid | list switch for albums and media; the choice is saved and applies to the library and to private.
+    pub(super) fn ui_view_toggle(&mut self, ui: &mut egui::Ui) {
+        let Some(mode) = view_toggle(ui, self.library_view) else { return };
+        self.library_view = mode;
+        self.shared.config.lock().unwrap().library_view = mode;
+        let _ = self.shared.save_config();
+    }
+
     pub(super) fn ui_albums(&mut self, ctx: &egui::Context) {
         let mut lock = false;
         egui::TopBottomPanel::top("albums_bar").frame(bar_frame()).show_separator_line(false).show(ctx, |ui| {
@@ -61,6 +69,7 @@ impl App {
                 return self.empty_state(ui, "No albums yet", "Add files, import a folder or a ZIP/RAR/7z, or drop them here.");
             }
             let (cols, w, cover_h, h) = card_metrics(ui.available_width());
+            let list = self.library_view == crate::config::ViewMode::List;
 
             if self.filter_active() {
                 // Albums + Unsorted media matching the tags.
@@ -68,6 +77,15 @@ impl App {
                     section_label(ui, &format!("Albums ({})", self.card_view.len()));
                     if self.card_view.is_empty() {
                         ui.label(RichText::new("No matching albums.").color(MUTED));
+                    } else if list {
+                        let (rw, rcols) = (ui.available_width(), list_columns(ui.available_width()));
+                        ui.spacing_mut().item_spacing = vec2(0.0, ROW_GAP);
+                        for i in 0..self.card_view.len() {
+                            let ci = self.card_view[i];
+                            if self.album_row(ui, ci, rw, rcols) {
+                                open = Some(self.cards[ci].id.clone());
+                            }
+                        }
                     } else {
                         ui.spacing_mut().item_spacing = vec2(CARD_GAP, CARD_GAP);
                         for row in 0..self.card_view.len().div_ceil(cols) {
@@ -86,6 +104,8 @@ impl App {
                     section_label(ui, &format!("Media ({})", self.view.len()));
                     if self.view.is_empty() {
                         ui.label(RichText::new("No matching media.").color(MUTED));
+                    } else if list {
+                        click = self.list_all(ui);
                     } else {
                         click = self.grid_all(ui);
                     }
@@ -99,6 +119,19 @@ impl App {
             }
             if self.album_query.trim().is_empty() {
                 resume = self.ui_unfinished(ui);
+            }
+            if list {
+                ui.spacing_mut().item_spacing = vec2(0.0, ROW_GAP);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ALBUM_ROW_H, self.card_view.len(), |ui, range| {
+                    let (rw, rcols) = (ui.available_width(), list_columns(ui.available_width()));
+                    for i in range {
+                        let ci = self.card_view[i];
+                        if self.album_row(ui, ci, rw, rcols) {
+                            open = Some(self.cards[ci].id.clone());
+                        }
+                    }
+                });
+                return;
             }
             let rows = self.card_view.len().div_ceil(cols);
             ui.spacing_mut().item_spacing = vec2(CARD_GAP, CARD_GAP);
@@ -372,6 +405,44 @@ impl App {
             meta += &format!("  ·  {}", tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join("  "));
         }
         painter.galley(pos2(rect.left(), cover.bottom() + 27.0), one_line(&painter, &meta, 12.5, MUTED, w), MUTED);
+        resp.clicked()
+    }
+
+    /// An album as a row: small cover, name over its count and tags, and the date of its newest media.
+    pub(super) fn album_row(&mut self, ui: &mut egui::Ui, ci: usize, width: f32, cols: (bool, bool)) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, ALBUM_ROW_H), Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return false;
+        }
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let painter = ui.painter_at(rect);
+        let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.14);
+        painter.rect_filled(rect, 8.0, Color32::from_white_alpha((10.0 * hover) as u8));
+
+        let (name, tags, photos, videos, tid, unsorted, date) = {
+            let c = &self.cards[ci];
+            (c.name.clone(), c.tags.clone(), c.photos, c.videos, c.cover.clone(), c.id.is_none(), if self.sort_by == crate::config::SortBy::Added { c.latest } else { c.latest_date })
+        };
+        let cover = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 8.0), vec2(64.0, ALBUM_ROW_H - 16.0));
+        painter.rect_filled(cover, 6.0, SURFACE2);
+        if !tid.is_some_and(|t| self.draw_thumb(&painter, cover, 6.0, &t)) {
+            let glyph = if unsorted { icon::IMAGE } else { icon::ALBUM };
+            painter.text(cover.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(20.0), SURFACE3);
+        }
+
+        // Only the date column: an album's size would mean reading all of its items.
+        let cols = (false, cols.1);
+        let text_x = cover.right() + 14.0;
+        let room = (rect.right() - columns_width(cols) - 8.0 - text_x).max(40.0);
+        let name_color = if unsorted { MUTED } else { TEXT };
+        let mut meta = count_label(photos, videos);
+        if !tags.is_empty() {
+            meta += &format!("  ·  {}", tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join("  "));
+        }
+        let top = rect.center().y - 19.0;
+        painter.galley(pos2(text_x, top), one_line(&painter, &name, 14.5, name_color, room), name_color);
+        painter.galley(pos2(text_x, top + 21.0), one_line(&painter, &meta, 12.5, MUTED, room), MUTED);
+        paint_columns(&painter, rect, cols, "", &fmt_date(date));
         resp.clicked()
     }
 }

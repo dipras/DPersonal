@@ -49,6 +49,8 @@ pub(super) enum Ico {
     Plus,
     Trash,
     Sort,
+    Grid,
+    List,
 }
 
 pub(super) fn paint_icon(p: &egui::Painter, ico: Ico, c: egui::Pos2, size: f32, color: Color32) {
@@ -82,6 +84,20 @@ pub(super) fn paint_icon(p: &egui::Painter, ico: Ico, c: egui::Pos2, size: f32, 
             for (i, w) in [0.42, 0.27, 0.12].into_iter().enumerate() {
                 let y = (i as f32 - 1.0) * 0.28 * s;
                 p.line_segment([c + vec2(-0.42 * s, y), c + vec2((2.0 * w - 0.42) * s, y)], line);
+            }
+        }
+        Ico::Grid => {
+            // Four squares.
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                p.rect_filled(Rect::from_center_size(c + vec2(x * 0.22 * s, y * 0.22 * s), vec2(0.36 * s, 0.36 * s)), 0.06 * s, color);
+            }
+        }
+        Ico::List => {
+            // Three rows, each a dot and a line.
+            for i in -1..=1 {
+                let y = i as f32 * 0.3 * s;
+                p.circle_filled(c + vec2(-0.38 * s, y), 0.07 * s, color);
+                p.line_segment([c + vec2(-0.2 * s, y), c + vec2(0.42 * s, y)], line);
             }
         }
         Ico::Plus => {
