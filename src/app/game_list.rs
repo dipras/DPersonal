@@ -122,6 +122,21 @@ impl App {
         self.game_dialog = Some(GameDialog::Scanning(rx));
     }
 
+    /// Sort menu of the games page; the choice is saved and applies at once. Separate from the media order.
+    fn ui_game_sort(&mut self, ui: &mut egui::Ui) {
+        let now = (self.game_sort_by, self.game_sort_desc);
+        let Some((by, desc)) = sort_menu(ui, &data::GAME_ORDERS, now) else { return };
+        self.game_sort_by = by;
+        self.game_sort_desc = desc;
+        {
+            let mut c = self.shared.config.lock().unwrap();
+            c.game_sort_by = by;
+            c.game_sort_desc = desc;
+        }
+        let _ = self.shared.save_config();
+        self.reload_items();
+    }
+
     fn game_visible(&self, g: &Game, q: &str) -> bool {
         let text_ok = q.is_empty() || g.name.to_lowercase().contains(q) || g.tags.iter().any(|t| t.contains(q));
         text_ok && self.game_filter.matches(&g.tags)
@@ -171,6 +186,7 @@ impl App {
                         .response
                         .on_hover_text("Or drop game folders, ZIP, RAR or 7z files here");
                     });
+                    self.ui_game_sort(ui);
                     let find = self.find_pressed(ui.ctx());
                     fold_field(ui, "search_games", Ico::Search, "Search (Ctrl+F)", &mut self.game_query, "Search", 220.0, find);
                 });

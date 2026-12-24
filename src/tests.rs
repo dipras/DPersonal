@@ -314,3 +314,22 @@ fn subtitles_import_with_their_video() {
     assert!(!path.exists(), "subtitles go with the video");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn game_sort_setting_defaults_to_the_old_order_and_persists() {
+    use crate::config::{Config, GameSortBy};
+
+    // A config written before the setting existed, with a media sort of its own.
+    let old: Config = serde_json::from_str(r#"{"sort_by": "name", "sort_desc": false}"#).unwrap();
+    assert_eq!((old.game_sort_by, old.game_sort_desc), (GameSortBy::Played, true));
+    assert!(!old.sort_desc, "the media sort is a different setting");
+
+    let dir = tmp_dir("game-sort");
+    let path = dir.join("config.json");
+    let sized = Config { game_sort_by: GameSortBy::Size, game_sort_desc: false, ..Config::default() };
+    sized.save(&path).unwrap();
+    let back = Config::load(&path);
+    assert_eq!((back.game_sort_by, back.game_sort_desc), (GameSortBy::Size, false));
+    assert_eq!(back.sort_by, Config::default().sort_by);
+    fs::remove_dir_all(dir).unwrap();
+}

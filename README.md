@@ -156,6 +156,8 @@ Each game gets its own container inside the private vault, with a password deriv
 
 To add many at once, use **+ Add → Many games from a folder…** (every subfolder and ZIP/RAR/7z in the folder you pick is a game), **Several ZIP / RAR / 7z…**, or drop several folders or archives on the Games tab. You review what was found (names, main exe, what to skip, tags for all of them) and the games are added one after the other, with an admin prompt for each. A game that fails doesn't stop the rest.
 
+The sort button on the Games tab orders the games by recently played (the default; games never played come last, by name), recently added, first added, name or size, and the choice is remembered separately from the library's.
+
 ## Phone access
 
 ```mermaid

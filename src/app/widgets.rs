@@ -181,6 +181,25 @@ fn segmented_at<T: PartialEq + Copy>(ui: &mut egui::Ui, current: T, options: &[(
     (picked, placed)
 }
 
+/// Sort button with its menu of `orders` (by, descending, label); `now` is ticked. Returns a newly picked order.
+pub(super) fn sort_menu<T: PartialEq + Copy>(ui: &mut egui::Ui, orders: &[(T, bool, &str)], now: (T, bool)) -> Option<(T, bool)> {
+    let label = orders.iter().find(|o| (o.0, o.1) == now).map_or("Sort", |o| o.2);
+    let mut picked = None;
+    let r = egui::menu::menu_custom_button(ui, egui::Button::new("").min_size(vec2(34.0, 30.0)), |ui| {
+        ui.set_min_width(150.0);
+        for &(by, desc, text) in orders {
+            if ui.selectable_label((by, desc) == now, text).clicked() {
+                picked = Some((by, desc));
+                ui.close_menu();
+            }
+        }
+    })
+    .response;
+    paint_icon(ui.painter(), Ico::Sort, r.rect.center(), 15.0, ui.style().interact(&r).fg_stroke.color);
+    r.on_hover_text(format!("Sort: {label}"));
+    picked.filter(|p| *p != now)
+}
+
 /// Centered window over a dimmed page.
 pub(super) fn modal(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut egui::Ui)) {
     let t = appear(ctx, ("backdrop", id), 0.18);

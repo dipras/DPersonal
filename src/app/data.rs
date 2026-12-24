@@ -38,7 +38,7 @@ impl App {
             let idx = sess.index.lock().unwrap();
             (idx.items.clone(), idx.albums.clone(), idx.games.clone())
         };
-        games.sort_by(|a, b| b.last_played.cmp(&a.last_played).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        sort_games(&mut games, self.game_sort_by, self.game_sort_desc);
         let game_tags: BTreeSet<String> = games.iter().flat_map(|g| g.tags.iter().cloned()).collect();
         self.game_filter.retain(|t| game_tags.contains(t));
         self.game_tags = game_tags.into_iter().collect();
@@ -405,10 +405,152 @@ fn sort_cards(cards: &mut [AlbumCard], by: crate::config::SortBy, desc: bool) {
     });
 }
 
+/// Orders offered by the games sort menu: (by, descending, label). The first is the default.
+pub(super) const GAME_ORDERS: [(crate::config::GameSortBy, bool, &str); 7] = {
+    use crate::config::GameSortBy::{Added, Name, Played, Size};
+    [
+        (Played, true, "Recently played"),
+        (Added, true, "Recently added"),
+        (Added, false, "First added"),
+        (Name, false, "Name A–Z"),
+        (Name, true, "Name Z–A"),
+        (Size, true, "Largest first"),
+        (Size, false, "Smallest first"),
+    ]
+};
+
+/// Games in the chosen order. Ties go by name, A–Z whatever the direction; equal names keep their index order.
+/// Never-played games count as played before everything, so they come last when `desc` (the default order).
+fn sort_games(games: &mut [Game], by: crate::config::GameSortBy, desc: bool) {
+    use crate::config::GameSortBy;
+    games.sort_by(|a, b| {
+        let o = match by {
+            GameSortBy::Played => a.last_played.cmp(&b.last_played),
+            GameSortBy::Added => a.added.cmp(&b.added),
+            GameSortBy::Name => natural_cmp(&a.name, &b.name),
+            GameSortBy::Size => a.content.cmp(&b.content),
+        };
+        let o = if desc { o.reverse() } else { o };
+        if by == GameSortBy::Played {
+            // Kept exactly as the page has always ordered it: plain lowercase, not natural order.
+            o.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        } else {
+            o.then_with(|| natural_cmp(&a.name, &b.name))
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::natural_cmp;
+    use super::{natural_cmp, sort_games, GAME_ORDERS};
+    use crate::config::{Config, GameSortBy};
+    use crate::index::Game;
     use std::cmp::Ordering;
+
+    fn game(name: &str, added: u64, last_played: Option<u64>, content: u64) -> Game {
+        Game {
+            id: format!("id-{name}-{added}"),
+            name: name.into(),
+            exe: "a.exe".into(),
+            exes: Vec::new(),
+            size: content * 2, // container: must never decide the order
+            content,
+            added,
+            last_played,
+            letter: None,
+            tags: Vec::new(),
+            cover: None,
+            icon: None,
+        }
+    }
+
+    fn names(games: &[Game]) -> Vec<&str> {
+        games.iter().map(|g| g.name.as_str()).collect()
+    }
+
+    fn sample() -> Vec<Game> {
+        vec![
+            game("Zelda", 10, Some(500), 300),
+            game("alpha", 30, None, 100),
+            game("Beta", 20, Some(900), 300),
+            game("Gamma", 40, None, 50),
+        ]
+    }
+
+    #[test]
+    fn default_order_matches_what_the_page_always_did() {
+        // The old inline sort, as the reference.
+        let legacy = |v: &mut Vec<Game>| {
+            v.sort_by(|a, b| b.last_played.cmp(&a.last_played).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        };
+        let mut v = sample();
+        v.extend([game("Game 10", 50, None, 1), game("Game 2", 60, None, 1), game("BETA", 70, Some(900), 1), game("beta", 80, Some(900), 1)]);
+        let mut old = v.clone();
+        legacy(&mut old);
+        let c = Config::default();
+        sort_games(&mut v, c.game_sort_by, c.game_sort_desc);
+        let ids = |v: &[Game]| v.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&v), ids(&old));
+        // Played first, newest on top; never played last, by name (case ignored).
+        assert_eq!(names(&v), ["Beta", "BETA", "beta", "Zelda", "alpha", "Game 10", "Game 2", "Gamma"]);
+    }
+
+    #[test]
+    fn default_is_the_first_menu_entry() {
+        let c = Config::default();
+        assert_eq!((GAME_ORDERS[0].0, GAME_ORDERS[0].1), (c.game_sort_by, c.game_sort_desc));
+        for (i, a) in GAME_ORDERS.iter().enumerate() {
+            assert!(GAME_ORDERS.iter().skip(i + 1).all(|b| (a.0, a.1) != (b.0, b.1)), "{} is listed twice", a.2);
+        }
+    }
+
+    #[test]
+    fn played_oldest_first_puts_never_played_first() {
+        let mut v = sample();
+        sort_games(&mut v, GameSortBy::Played, false);
+        assert_eq!(names(&v), ["alpha", "Gamma", "Zelda", "Beta"]);
+    }
+
+    #[test]
+    fn added_both_ways() {
+        let mut v = sample();
+        sort_games(&mut v, GameSortBy::Added, true);
+        assert_eq!(names(&v), ["Gamma", "alpha", "Beta", "Zelda"]);
+        sort_games(&mut v, GameSortBy::Added, false);
+        assert_eq!(names(&v), ["Zelda", "Beta", "alpha", "Gamma"]);
+    }
+
+    #[test]
+    fn name_ignores_case_and_reads_numbers() {
+        let mut v = vec![game("zeta", 1, None, 1), game("Alpha", 2, None, 1), game("beta 10", 3, None, 1), game("Beta 2", 4, None, 1), game("alpine", 5, None, 1)];
+        sort_games(&mut v, GameSortBy::Name, false);
+        assert_eq!(names(&v), ["Alpha", "alpine", "Beta 2", "beta 10", "zeta"]);
+        sort_games(&mut v, GameSortBy::Name, true);
+        assert_eq!(names(&v), ["zeta", "beta 10", "Beta 2", "alpine", "Alpha"]);
+    }
+
+    #[test]
+    fn size_uses_the_game_files_and_breaks_ties_by_name() {
+        let mut v = sample();
+        sort_games(&mut v, GameSortBy::Size, true);
+        assert_eq!(names(&v), ["Beta", "Zelda", "alpha", "Gamma"]);
+        sort_games(&mut v, GameSortBy::Size, false);
+        // Same size: still A–Z, not reversed.
+        assert_eq!(names(&v), ["Gamma", "alpha", "Beta", "Zelda"]);
+    }
+
+    #[test]
+    fn same_name_keeps_index_order_and_empty_list_is_fine() {
+        for by in [GameSortBy::Played, GameSortBy::Added, GameSortBy::Name, GameSortBy::Size] {
+            for desc in [true, false] {
+                let mut v = vec![game("Twin", 1, None, 5), game("TWIN", 1, None, 5), game("twin", 1, None, 5)];
+                sort_games(&mut v, by, desc);
+                assert_eq!(names(&v), ["Twin", "TWIN", "twin"], "{by:?} {desc}");
+                let mut none: Vec<Game> = Vec::new();
+                sort_games(&mut none, by, desc);
+            }
+        }
+    }
 
     #[test]
     fn natural_order() {

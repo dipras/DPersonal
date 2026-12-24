@@ -17,21 +17,7 @@ impl App {
             (Name, true, "Name Z–A"),
         ];
         let now = (self.sort_by, self.sort_desc);
-        let label = ORDERS.iter().find(|o| (o.0, o.1) == now).map_or("Sort", |o| o.2);
-        let mut picked = None;
-        let r = egui::menu::menu_custom_button(ui, egui::Button::new("").min_size(vec2(34.0, 30.0)), |ui| {
-            ui.set_min_width(150.0);
-            for (by, desc, text) in ORDERS {
-                if ui.selectable_label((by, desc) == now, text).clicked() {
-                    picked = Some((by, desc));
-                    ui.close_menu();
-                }
-            }
-        })
-        .response;
-        paint_icon(ui.painter(), Ico::Sort, r.rect.center(), 15.0, ui.style().interact(&r).fg_stroke.color);
-        r.on_hover_text(format!("Sort: {label}"));
-        if let Some((by, desc)) = picked.filter(|p| *p != now) {
+        if let Some((by, desc)) = sort_menu(ui, &ORDERS, now) {
             self.sort_by = by;
             self.sort_desc = desc;
             {

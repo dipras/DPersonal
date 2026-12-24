@@ -326,6 +326,8 @@ pub struct App {
 
     // games
     games: Vec<Game>,
+    game_sort_by: crate::config::GameSortBy,
+    game_sort_desc: bool,
     game_dialog: Option<GameDialog>,
     game_query: String,
     vc_ok: bool,
@@ -388,9 +390,9 @@ impl App {
         let screen = if lib.exists() && shared.public().is_some() { Screen::Gallery } else { Screen::Setup };
         shared.desktop_private.store(false, Ordering::SeqCst);
         let max_texture = cc.egui_ctx.input(|i| i.max_texture_side).min(8192) as u32;
-        let (match_all, game_match_all, sort_by, sort_desc) = {
+        let (match_all, game_match_all, sort_by, sort_desc, game_sort_by, game_sort_desc) = {
             let c = shared.config.lock().unwrap();
-            (c.tag_match_all, c.game_tag_match_all, c.sort_by, c.sort_desc)
+            (c.tag_match_all, c.game_tag_match_all, c.sort_by, c.sort_desc, c.game_sort_by, c.game_sort_desc)
         };
         let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 6);
 
@@ -424,6 +426,8 @@ impl App {
             all_tags: Vec::new(),
             item_tag_input: String::new(),
             games: Vec::new(),
+            game_sort_by,
+            game_sort_desc,
             game_dialog: None,
             game_query: String::new(),
             vc_ok: false,

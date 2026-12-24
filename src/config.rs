@@ -18,6 +18,9 @@ pub struct Config {
     pub tag_match_all: bool,
     /// Same, for the game tag filter.
     pub game_tag_match_all: bool,
+    /// Order of the games page (its own setting: the media order is `sort_by`).
+    pub game_sort_by: GameSortBy,
+    pub game_sort_desc: bool,
     /// Phone access over the network. Keeps running in the background when the window is closed.
     pub server_enabled: bool,
     pub server_port: u16,
@@ -65,6 +68,20 @@ pub enum SortBy {
     Name,
 }
 
+/// What the games page is ordered by.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GameSortBy {
+    /// When it was last played; games never played come last, by name.
+    #[default]
+    Played,
+    /// When it was added.
+    Added,
+    Name,
+    /// Size of the game files (not of the container).
+    Size,
+}
+
 fn env_dir(var: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
@@ -98,6 +115,8 @@ impl Default for Config {
             auto_lock_minutes: 10,
             tag_match_all: true,
             game_tag_match_all: true,
+            game_sort_by: GameSortBy::Played,
+            game_sort_desc: true,
             server_enabled: false,
             server_port: 8443,
             server_bind: Bind::Ipv4,
