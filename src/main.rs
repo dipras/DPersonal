@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod ca;
 mod archive;
 mod background;
 mod config;
@@ -19,6 +20,7 @@ mod install;
 mod instance;
 mod library;
 mod loader;
+mod mdns;
 mod media;
 mod object;
 mod player;

@@ -24,6 +24,8 @@ pub struct Config {
     pub server_bind: Bind,
     /// Off = plain HTTP, for a tunnel or VPN that does the encryption.
     pub server_https: bool,
+    /// Trusted HTTPS through a local CA the phone installs once, so the web app can be installed (see `ca`).
+    pub server_pwa: bool,
     /// Order of media and albums.
     pub sort_by: SortBy,
     pub sort_desc: bool,
@@ -90,6 +92,7 @@ impl Default for Config {
             server_port: 8443,
             server_bind: Bind::Ipv4,
             server_https: true,
+            server_pwa: false,
             sort_by: SortBy::Added,
             sort_desc: true,
         }

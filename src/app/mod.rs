@@ -219,7 +219,10 @@ struct SettingsForm {
     edit_master: bool,
     auto_lock: u32,
     delete_after: bool,
-    port: u16,
+    /// Port as typed; applied with the Save button next to it.
+    port_text: String,
+    port_msg: String,
+    port_ok: bool,
     /// The library has a network password.
     has_net_pw: bool,
     /// Phone access was switched on without a network password: it starts once that is set.
@@ -230,6 +233,8 @@ struct SettingsForm {
     net2: String,
     net_msg: String,
     net_ok: bool,
+    /// "Install as app": which of the two QR codes is shown (one at a time).
+    pwa_step: u8,
     net_task: Option<Task>,
     old: String,
     new1: String,

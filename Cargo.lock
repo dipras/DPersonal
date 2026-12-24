@@ -1326,6 +1326,7 @@ dependencies = [
  "sevenz-rust2",
  "sha2 0.10.9",
  "socket2",
+ "time",
  "tokio",
  "tower",
  "tray-icon",

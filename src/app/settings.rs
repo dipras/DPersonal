@@ -45,11 +45,11 @@ impl App {
         let mut change_pw = false;
         let mut set_net_pw = false;
         let mut apply_port = false;
-        let (server_on, cur_port, cur_bind, cur_https) = {
+        let (server_on, cur_port, cur_bind, cur_https, cur_pwa) = {
             let c = self.shared.config.lock().unwrap();
-            (c.server_enabled && form.has_net_pw, c.server_port, c.server_bind, c.server_https)
+            (c.server_enabled && form.has_net_pw, c.server_port, c.server_bind, c.server_https, c.server_pwa)
         };
-        let (mut bind, mut https) = (cur_bind, cur_https);
+        let (mut bind, mut https, mut pwa) = (cur_bind, cur_https, cur_pwa);
         let url = crate::server::url();
         let server_err = crate::server::last_error();
         let lib_path = self.shared.library().root.display().to_string();
@@ -66,6 +66,8 @@ impl App {
                 });
             });
             ui.add_space(4.0);
+            // A bar of its own at the right edge, not drawn over the switches.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 6.0, bar_inner_margin: 10.0, bar_outer_margin: 0.0, ..egui::style::ScrollStyle::solid() };
             egui::ScrollArea::vertical().auto_shrink([false, true]).min_scrolled_height(ctx.screen_rect().height() - 140.0).max_height(ctx.screen_rect().height() - 140.0).show(ui, |ui| {
                 if owner {
                     row(ui, "Auto-lock", |ui| {
@@ -104,11 +106,22 @@ impl App {
                 });
                 if server_on {
                     row(ui, "Port", |ui| {
-                        ui.add(egui::DragValue::new(&mut form.port).range(1024..=65535));
-                        if form.port != cur_port && ui.button("Apply").clicked() {
-                            apply_port = true;
+                        // Right to left: Save sits at the edge, the field left of it.
+                        let typed = form.port_text.trim().parse::<u16>().ok().filter(|p| *p >= 443);
+                        let changed = typed.is_some_and(|p| p != cur_port);
+                        let save_btn = egui::Button::new(RichText::new("Save").color(Color32::WHITE)).fill(ACCENT).min_size(vec2(56.0, 26.0));
+                        let clicked = ui.add_enabled(changed, save_btn).on_hover_text("Use this port (443 or higher)").clicked();
+                        let field = ui.add(egui::TextEdit::singleline(&mut form.port_text).desired_width(64.0).horizontal_align(Align::Max));
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if field.changed() {
+                            form.port_msg.clear();
                         }
+                        apply_port = changed && (clicked || enter);
                     });
+                    if !form.port_text.trim().is_empty() && form.port_text.trim().parse::<u16>().ok().filter(|p| *p >= 443).is_none() {
+                        ui.label(RichText::new("Use a number from 443 to 65535.").color(DANGER).small());
+                    }
+                    status_line(ui, false, &form.port_msg, form.port_ok);
                     row(ui, "Reachable from", |ui| {
                         egui::ComboBox::from_id_salt("bind").selected_text(bind_label(bind)).show_ui(ui, |ui| {
                             for b in [Bind::Localhost, Bind::Ipv4, Bind::Ipv6] {
@@ -122,6 +135,11 @@ impl App {
                     if !https && bind != Bind::Localhost {
                         ui.label(RichText::new("Not encrypted: others on the network can read passwords and media. Fine over Tailscale.").color(DANGER).small());
                     }
+                    if https && bind != Bind::Localhost {
+                        row(ui, "Install as app", |ui| {
+                            switch(ui, &mut pwa, "Install as app").on_hover_text("Optional. Lets a phone install DPersonal as an app, after it installs a certificate from this PC once.");
+                        });
+                    }
                     if url.is_none() && !server_err.is_empty() {
                         ui.label(RichText::new(&server_err).color(DANGER));
                     }
@@ -131,6 +149,35 @@ impl App {
                     if cur_bind == Bind::Localhost {
                         ui.label(RichText::new(u.as_str()).monospace());
                         ui.label(RichText::new("Only this PC can connect. Point your own tunnel at this address.").color(MUTED).small());
+                    } else if let Some((ca_url, app_url)) = crate::server::ca_url().zip(crate::server::pwa_url()) {
+                        // One code at a time: two next to each other get mixed up by a phone's camera.
+                        let step = form.pwa_step.min(1);
+                        let mut to = step;
+                        ui.label(RichText::new(format!("Install as app · step {} of 2", step + 1)).strong());
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            qr(ui, if step == 0 { &ca_url } else { &app_url }, 150.0);
+                            ui.vertical(|ui| {
+                                if step == 0 {
+                                    ui.label("Scan to download the certificate, then install it as a CA certificate.");
+                                    ui.label(RichText::new("Android: Settings → Security → Encryption & credentials → Install a certificate → CA certificate.\niPhone: allow the download, install the profile in Settings, then turn it on under General → About → Certificate Trust Settings.").color(MUTED).small());
+                                    if let Some(fp) = crate::ca::fingerprint(&crate::config::Config::dir()) {
+                                        ui.label(RichText::new(format!("Fingerprint (SHA-256): {fp}")).color(MUTED).small().monospace());
+                                    }
+                                    if ui.add(link("Installed, next →")).clicked() {
+                                        to = 1;
+                                    }
+                                } else {
+                                    ui.label("Scan to open the app, then choose Install app / Add to Home screen.");
+                                    ui.label(RichText::new(app_url.as_str()).monospace());
+                                    ui.label(RichText::new(format!("The name stays the same when this PC's address changes. If it doesn't open on a phone, use {u}.")).color(MUTED).small());
+                                    if ui.add(link("← Back")).clicked() {
+                                        to = 0;
+                                    }
+                                }
+                            });
+                        });
+                        form.pwa_step = to;
                     } else {
                         ui.horizontal(|ui| {
                             qr(ui, u, 128.0);
@@ -229,16 +276,34 @@ impl App {
             crate::server::set_enabled(&self.shared, on);
         }
         if apply_port {
-            self.shared.config.lock().unwrap().server_port = form.port;
-            let _ = self.shared.save_config();
-            if server_on {
-                let _ = crate::server::start(&self.shared);
+            if let Some(new) = form.port_text.trim().parse::<u16>().ok().filter(|p| *p >= 443) {
+                self.shared.config.lock().unwrap().server_port = new;
+                let _ = self.shared.save_config();
+                let res = if server_on { crate::server::start(&self.shared) } else { Ok(()) };
+                match res {
+                    Ok(()) => {
+                        form.port_msg = format!("Saved. Phone access now uses port {new}.");
+                        form.port_ok = true;
+                    }
+                    Err(e) => {
+                        // Keep what worked: back to the old port, and say why the new one didn't.
+                        self.shared.config.lock().unwrap().server_port = cur_port;
+                        let _ = self.shared.save_config();
+                        let _ = crate::server::start(&self.shared);
+                        form.port_text = cur_port.to_string();
+                        form.port_msg = format!("Port {new} didn't work ({e:#}). Still on {cur_port}.");
+                        form.port_ok = false;
+                    }
+                }
             }
         }
-        if (bind, https) != (cur_bind, cur_https) {
+        if !https {
+            pwa = false; // the local CA is for HTTPS
+        }
+        if (bind, https, pwa) != (cur_bind, cur_https, cur_pwa) {
             {
                 let mut c = self.shared.config.lock().unwrap();
-                (c.server_bind, c.server_https) = (bind, https);
+                (c.server_bind, c.server_https, c.server_pwa) = (bind, https, pwa);
             }
             let _ = self.shared.save_config();
             let _ = crate::server::start(&self.shared); // the error shows below the options

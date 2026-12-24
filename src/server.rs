@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use crate::ca;
 use crate::config::{Bind, Config};
 use crate::crypto;
 use crate::index::{normalize_tag, Index, Kind};
@@ -40,11 +41,22 @@ struct Running {
     bind: Bind,
     port: u16,
     https: bool,
+    /// `<pc>.local`, when the certificate comes from the local CA ("Install as app").
+    pwa_host: Option<String>,
+    /// Set to end the address watcher of this run.
+    watch_stop: Arc<std::sync::atomic::AtomicBool>,
+    /// Answers `<pc>.local` for Android (see `mdns`).
+    mdns: Option<crate::mdns::Responder>,
     stop: tokio::sync::oneshot::Sender<()>,
     thread: std::thread::JoinHandle<()>,
 }
 
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+/// The local CA is in use: /ca.crt is also served over plain HTTP (the phone doesn't trust anything yet).
+/// Separate from RUNNING because `stop` holds that lock while it waits for the server thread.
+static PWA_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Starting and stopping happen one at a time (the address watcher restarts the server on its own thread).
+static LIFECYCLE: Mutex<()> = Mutex::new(());
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 
 pub fn is_running() -> bool {
@@ -62,6 +74,21 @@ pub fn url() -> Option<String> {
     Some(base(&host.unwrap_or_else(|| "localhost".into())))
 }
 
+/// `https://<pc>.local:<port>` while running with the local CA: the address to install the app from.
+pub fn pwa_url() -> Option<String> {
+    let host = RUNNING.lock().unwrap().as_ref().filter(|r| !r.thread.is_finished())?.pwa_host.clone()?;
+    let (_, base) = running_at()?;
+    Some(base(&host))
+}
+
+/// Where the phone downloads the CA certificate: plain HTTP on the LAN address, which works before it trusts anything.
+pub fn ca_url() -> Option<String> {
+    pwa_url()?;
+    // The port stays in the address even if it is 443: plain HTTP goes to the same port as HTTPS.
+    let port = RUNNING.lock().unwrap().as_ref()?.port;
+    Some(format!("http://{}:{port}/ca.crt", local_ip().unwrap_or_else(|| "localhost".into())))
+}
+
 /// Same for devices in this computer's Tailscale network, if it is in one.
 pub fn tailscale_url() -> Option<String> {
     let (bind, base) = running_at()?;
@@ -74,7 +101,9 @@ fn running_at() -> Option<(Bind, impl Fn(&str) -> String)> {
     let r = RUNNING.lock().unwrap();
     let r = r.as_ref().filter(|r| !r.thread.is_finished())?;
     let (scheme, port) = (if r.https { "https" } else { "http" }, r.port);
-    Some((r.bind, move |host: &str| format!("{scheme}://{host}:{port}")))
+    // The default port of the scheme is left out: `https://pc.local`, not `https://pc.local:443`.
+    let suffix = if (r.https && port == 443) || (!r.https && port == 80) { String::new() } else { format!(":{port}") };
+    Some((r.bind, move |host: &str| format!("{scheme}://{host}{suffix}")))
 }
 
 /// IP of the default network interface (no packet is sent).
@@ -105,7 +134,12 @@ fn source_ip(to: &str) -> Option<Ipv4Addr> {
 }
 
 pub fn start(st: &Arc<Shared>) -> Result<()> {
-    stop();
+    let _guard = LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
+    restart(st)
+}
+
+fn restart(st: &Arc<Shared>) -> Result<()> {
+    stop_running();
     let res = start_inner(st);
     *LAST_ERROR.lock().unwrap() = res.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default();
     res
@@ -151,18 +185,32 @@ fn start_inner(st: &Arc<Shared>) -> Result<()> {
     if !st.library().has_password() {
         anyhow::bail!("Set a network password first.");
     }
-    let (bind, port, https) = {
+    let (bind, port, https, pwa) = {
         let c = st.config.lock().unwrap();
-        (c.server_bind, c.server_port, c.server_https)
+        (c.server_bind, c.server_port, c.server_https, c.server_pwa)
     };
+    let mut pwa_host = None;
+    let mut lan_at_start = None;
     let tls = if https {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        Some(load_or_create_cert()?)
+        if pwa {
+            let host = ca::hostname().ok_or_else(|| anyhow!("This PC's name can't be used as a network name."))?;
+            let mut names = vec![format!("{host}.local"), host.clone(), "localhost".to_string(), "127.0.0.1".to_string()];
+            lan_at_start = local_ip();
+            names.extend(lan_at_start.clone()); // fallback where `.local` names don't resolve
+            pwa_host = Some(format!("{host}.local"));
+            Some(ca::server_cert(&Config::dir(), &names)?)
+        } else {
+            Some(load_or_create_cert()?)
+        }
     } else {
         None
     };
     let listener = listen(bind, port)?;
+    // On 443 the address is typed without a port, and a browser starts with plain http (port 80): send it to https.
+    // Without a listener there, Windows' firewall drops the connection and the page loads forever. Best effort.
+    let plain80 = if https && port == 443 { listen(bind, 80).ok() } else { None };
     upload::clear_staging(&st.vault().root);
     upload::clear_staging(&st.library().root);
     let app = router(st.clone());
@@ -173,6 +221,9 @@ fn start_inner(st: &Arc<Shared>) -> Result<()> {
             Err(e) => return *LAST_ERROR.lock().unwrap() = e.to_string(),
         };
         rt.block_on(async move {
+            if let Some(l) = plain80 {
+                tokio::spawn(http_to_https(l));
+            }
             let serve = async {
                 let Some((cert, key)) = tls else {
                     return axum_server::from_tcp(listener)?.serve(app.into_make_service()).await;
@@ -188,8 +239,42 @@ fn start_inner(st: &Arc<Shared>) -> Result<()> {
         });
         rt.shutdown_timeout(Duration::from_secs(1));
     })?;
-    *RUNNING.lock().unwrap() = Some(Running { bind, port, https, stop: tx, thread });
+    PWA_ON.store(pwa_host.is_some(), std::sync::atomic::Ordering::SeqCst);
+    let watch_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if pwa_host.is_some() {
+        spawn_address_watch(st.clone(), lan_at_start, watch_stop.clone());
+    }
+    // Not fatal if port 5353 can't be opened: the LAN address still works.
+    let mdns = pwa_host.as_deref().and_then(|h| crate::mdns::Responder::start(h, crate::mdns::MDNS_PORT, || local_ip().and_then(|s| s.parse().ok())).ok());
+    *RUNNING.lock().unwrap() = Some(Running { bind, port, https, pwa_host, watch_stop, mdns, stop: tx, thread });
     Ok(())
+}
+
+/// The LAN address changed to another one (no address at all, e.g. Wi-Fi off, is not a change).
+fn ip_changed(at_start: Option<&str>, now: Option<&str>) -> bool {
+    now.is_some() && now != at_start
+}
+
+/// With the local CA the certificate names the LAN address. When it changes, issue the certificate again
+/// and restart, so the address keeps working without the phone doing anything (its copy of the CA stays valid).
+fn spawn_address_watch(st: Arc<Shared>, at_start: Option<String>, stop: Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let _ = std::thread::Builder::new().name("address-watch".into()).spawn(move || loop {
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_secs(1));
+            if stop.load(SeqCst) {
+                return;
+            }
+        }
+        if ip_changed(at_start.as_deref(), local_ip().as_deref()) {
+            let _guard = LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
+            if !stop.load(SeqCst) {
+                let _ = restart(&st); // an error shows in Settings
+                st.notify();
+            }
+            return;
+        }
+    });
 }
 
 /// Plain `http://` on the HTTPS port (Chrome does that for typed IPs): answer with a redirect to https.
@@ -217,6 +302,21 @@ impl<S: Send + 'static> axum_server::accept::Accept<tokio::net::TcpStream, S> fo
     }
 }
 
+/// Port 80: everything is answered with a redirect to https on 443 (and the CA certificate, for a phone that doesn't trust anything yet).
+async fn http_to_https(listener: TcpListener) {
+    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), redirect(stream, 443)).await;
+                });
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    }
+}
+
 async fn redirect(mut stream: tokio::net::TcpStream, port: u16) -> std::io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut buf = Vec::new();
@@ -236,6 +336,14 @@ async fn redirect(mut stream: tokio::net::TcpStream, port: u16) -> std::io::Resu
         .filter(|p| p.starts_with('/') && p.chars().all(|c| c.is_ascii_graphic()))
         .unwrap_or("/")
         .to_string();
+    if path == "/ca.crt" && PWA_ON.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Some(pem) = ca::ca_pem(&Config::dir()) {
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {CA_MIME}\r\nContent-Disposition: {CA_DISPOSITION}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", pem.len());
+            stream.write_all(head.as_bytes()).await?;
+            stream.write_all(&pem).await?;
+            return stream.shutdown().await;
+        }
+    }
     let host = head
         .lines()
         .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("host")).map(|(_, v)| v.trim().to_string()))
@@ -243,20 +351,31 @@ async fn redirect(mut stream: tokio::net::TcpStream, port: u16) -> std::io::Resu
         .filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
         .or_else(local_ip)
         .unwrap_or_else(|| "localhost".into());
-    let res = format!("HTTP/1.1 301 Moved Permanently\r\nLocation: https://{host}:{port}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let port = if port == 443 { String::new() } else { format!(":{port}") };
+    let res = format!("HTTP/1.1 301 Moved Permanently\r\nLocation: https://{host}{port}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     stream.write_all(res.as_bytes()).await?;
     stream.shutdown().await
 }
 
 pub fn stop() {
+    let _guard = LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
+    stop_running();
+}
+
+fn stop_running() {
+    PWA_ON.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Some(r) = RUNNING.lock().unwrap().take() {
+        r.watch_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(m) = r.mdns {
+            m.stop();
+        }
         let _ = r.stop.send(());
         let _ = r.thread.join();
     }
 }
 
 /// Write a file only this user can read.
-fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -341,6 +460,7 @@ pub fn router(st: Arc<Shared>) -> Router {
     let https = st.config.lock().unwrap().server_https;
     let web = Arc::new(Web { st, https, sessions: Mutex::new(HashMap::new()), fails: Mutex::new(VecDeque::new()), uploads: Uploads::default() });
     Router::new()
+        .route("/ca.crt", get(ca_download))
         .route("/api/status", get(status))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
@@ -352,6 +472,23 @@ pub fn router(st: Arc<Shared>) -> Router {
         .with_state(web)
         .layer(axum::middleware::map_response(security_headers))
 }
+const CA_MIME: &str = "application/x-x509-ca-cert";
+const CA_DISPOSITION: &str = "attachment; filename=\"DPersonal-CA.crt\"";
+
+/// The local CA's certificate (public) for the phone to install; only while "Install as app" is on.
+async fn ca_download(State(web): State<Arc<Web>>) -> Response {
+    let on = web.st.config.lock().unwrap().server_pwa;
+    match ca::ca_pem(&Config::dir()).filter(|_| on) {
+        Some(pem) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, CA_MIME), (header::CONTENT_DISPOSITION, CA_DISPOSITION), (header::CACHE_CONTROL, "no-store")],
+            pem,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn security_headers(mut res: Response) -> Response {
     let h = res.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
@@ -1152,6 +1289,50 @@ mod tests {
         let h = login(Some("https")).await.unwrap().headers().clone();
         assert!(h[header::SET_COOKIE].to_str().unwrap().contains("; Secure;"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn ca_download_only_when_install_as_app_is_on() {
+        let (dir, st, app) = setup("ca");
+        assert!(!st.config.lock().unwrap().server_pwa, "off by default");
+        let (s, _, _) = call(&app, "GET", "/ca.crt", "", None, None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        // The web app's own files stay reachable without logging in (the service worker needs them).
+        for path in ["/sw.js", "/manifest.webmanifest", "/icon-192.png"] {
+            let (s, h, _) = call(&app, "GET", path, "", None, None).await;
+            assert_eq!(s, StatusCode::OK, "{path}");
+            assert_eq!(h[header::CACHE_CONTROL], "no-store", "{path} must not be cached by the browser's HTTP cache");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn plain_http_is_redirected_to_https_without_a_port_on_443() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (port, location) in [(443u16, "https://dp-win.local/library?x=1"), (8443, "https://dp-win.local:8443/library?x=1")] {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = l.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (s, _) = l.accept().await.unwrap();
+                redirect(s, port).await.unwrap();
+            });
+            let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+            c.write_all(b"GET /library?x=1 HTTP/1.1\r\nHost: dp-win.local\r\n\r\n").await.unwrap();
+            let mut res = String::new();
+            c.read_to_string(&mut res).await.unwrap();
+            assert!(res.starts_with("HTTP/1.1 301"), "{res}");
+            assert!(res.contains(&format!("Location: {location}\r\n")), "{res}");
+            server.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn address_change_detection() {
+        assert!(!ip_changed(Some("10.0.0.2"), Some("10.0.0.2")));
+        assert!(ip_changed(Some("10.0.0.2"), Some("10.0.0.9")));
+        assert!(ip_changed(None, Some("10.0.0.9")), "the certificate was made without an address");
+        assert!(!ip_changed(Some("10.0.0.2"), None), "offline for a moment is not a new address");
+        assert!(!ip_changed(None, None));
     }
 
     #[test]
