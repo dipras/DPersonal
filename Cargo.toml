@@ -1,6 +1,6 @@
 [package]
 name = "dpersonal"
-version = "1.7.2"
+version = "1.7.3"
 description = "Encrypted media vault with gallery and video player"
 edition = "2021"
 

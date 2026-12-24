@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.3
+
+### Added
+- **Add several games at once.** In **Games**, **+ Add → Many games from a folder…** treats every subfolder and every ZIP/RAR/7z in the folder you pick as a game, and **Several ZIP / RAR / 7z…** picks archives one by one. Dropping more than one folder or archive on the Games tab does the same (one item still opens the usual dialog). A review window fills in while the items are scanned: tick the ones to add, rename them, pick the main exe, add tags for all of them, and choose whether the originals are deleted afterwards. Things that aren't games are listed under **Skipped** with the reason, and games whose name is already added start unticked.
+- **A queue for them.** The games are added one after the other, and the progress line says where it is ("Adding 3 of 12: Name"). A game that fails doesn't stop the rest. Declining the admin prompt, a missing VeraCrypt or a locked vault does stop it, and the games not reached are listed.
+
+### Notes
+- Windows still asks for admin permission once for each game, so a long list means as many prompts. Covers can be set afterwards from each game's ⋯ menu.
+- Adding a single game works as before.
+
 ## 1.7.2
 
 ### Fixed
