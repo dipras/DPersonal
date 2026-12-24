@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.4
+
+### Added
+- **A preview when you point at the seek bar.** In the video player, pointing at the seek bar shows the frame nearest to that moment, with its time above the pointer. It uses the 6-frame filmstrip every video already has, so there is nothing new to store, and a video without a filmstrip yet shows just the time. The card follows the pointer, stays inside the window and stays while you drag.
+- **Sorting in Games.** A sort button between **Add** and the search field orders the games by **Recently played** (as before, and the default; games never played come last, by name), **Recently added**, **First added**, **Name A–Z / Z–A** or **Largest first / Smallest first** (the size of the game's files). The choice is remembered, separately from the library's sort. Games exist on the PC only, so the phone has no equivalent.
+- **Fold away "Continue watching".** Click the title of the row on the albums home to fold it away, and again to unfold it. Folded, the title says how many videos are waiting ("Continue watching · 3"). The choice is remembered.
+
+### Fixed
+- **The highlight of the tabs and of All / Any sat in the wrong place.** With two or more tags picked, the box behind **Library | Private | Games** moved off its tab and was as wide as the **Any** button, and the window kept redrawing. The two controls were sharing one animation; each now has its own.
+
+### Notes
+- On Windows the video sits in its own window above the app, so the seek bar preview is shown through a hole cut in that window. If the card doesn't show up over the video on your machine, please report it.
+
 ## 1.7.3
 
 ### Added
