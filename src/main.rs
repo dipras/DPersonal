@@ -33,6 +33,7 @@ mod transcode;
 mod transfer;
 #[cfg_attr(not(windows), path = "tray_linux.rs")]
 mod tray;
+mod update;
 mod upload;
 mod vault;
 
@@ -52,6 +53,10 @@ fn main() -> eframe::Result<()> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if args.iter().any(|a| a == "--uninstall") {
             install::uninstall_interactive();
+            return Ok(());
+        }
+        if args.iter().any(|a| a == "--update") && install::is_setup_exe() {
+            install::run_update(); // the installer an update downloaded: no window
             return Ok(());
         }
         if install::is_setup_exe() || args.iter().any(|a| a == "--install") {
@@ -91,6 +96,7 @@ fn main() -> eframe::Result<()> {
     shared::spawn_autolock(shared.clone());
     probe::spawn(shared.clone());
     transcode::spawn_sweeper(shared.clone());
+    update::spawn(shared.clone());
     let (tx, rx) = mpsc::channel::<bool>(); // true = show, false = stop
     // What a second `dpersonal` or the tray icon asks for.
     let handle: Arc<dyn Fn(instance::Signal) + Send + Sync> = {

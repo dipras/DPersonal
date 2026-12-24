@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.0
+
+### Added
+- **Update from inside the app.** DPersonal checks GitHub for a newer release (a few seconds after start, then twice a day) and shows an **Update** button in the top bar. It opens the release notes with **Update now** / **Later** / **Skip this version**. On Windows, Update now downloads the installer from that release, verifies its SHA-256, closes DPersonal, installs over it and starts it again; your library and settings stay. On Linux it opens the release page.
+- **Settings → Check for updates** (on by default) and **Check now**. Only the release is requested; nothing about you is sent.
+
+### Notes
+- Releases now publish a `SHA256SUMS` file, and the release notes on GitHub are the matching section of this file.
+- Versions before this one can't update themselves: install the first version with this feature by hand once.
+
 ## 1.5.0
 
 ### Added

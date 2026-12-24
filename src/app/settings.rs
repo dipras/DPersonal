@@ -289,6 +289,8 @@ impl App {
                 status_line(ui, false, &form.msg, form.ok);
 
                 gap(ui);
+                save |= super::updates::update_rows(&self.shared, &mut self.update_open, ui, &mut form.check_updates);
+                gap(ui);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(concat!("DPersonal ", env!("CARGO_PKG_VERSION"))).color(MUTED).small());
                     if server_on {
@@ -347,6 +349,7 @@ impl App {
                 c.delete_after_import = form.delete_after;
                 c.transcode_ttl_days = form.cache_days;
                 c.transcode_cap_mb = form.cache_mb;
+                c.check_updates = form.check_updates;
             }
             if let Err(e) = self.shared.save_config() {
                 form.msg = format!("{e:#}");
@@ -500,7 +503,7 @@ fn bind_label(b: Bind) -> &'static str {
 }
 
 /// Name on the left, control on the right.
-fn row(ui: &mut egui::Ui, name: &str, control: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn row(ui: &mut egui::Ui, name: &str, control: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
         ui.label(name);

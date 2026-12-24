@@ -339,6 +339,26 @@ pub fn uninstall() -> Result<()> {
     }
     Ok(())
 }
+/// The Desktop shortcut exists (an update keeps what the user chose at install time).
+fn desktop_shortcut_exists() -> bool {
+    let script = "if (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'DPersonal.lnk')) { exit 0 } else { exit 1 }";
+    hidden_cmd("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// `dpersonal-setup.exe --update`, started by the program itself after it downloaded a new version: install over the
+/// old one without a window (the running program is closed first), then start it again.
+pub fn run_update() {
+    match install(desktop_shortcut_exists(), &|_| {}) {
+        Ok(r) if r.dll => launch(&r.dir),
+        Ok(r) => message(rfd::MessageLevel::Warning, &format!("DPersonal was updated, but libmpv-2.dll is missing: copy it to {} to play videos.", r.dir.display())),
+        Err(e) => message(rfd::MessageLevel::Error, &format!("The update didn't finish: {e:#}\n\nClose DPersonal and run the new setup again, or download it from the release page.")),
+    }
+}
+
+fn message(level: rfd::MessageLevel, text: &str) {
+    rfd::MessageDialog::new().set_title("DPersonal").set_level(level).set_description(text).show();
+}
+
 pub fn uninstall_interactive() {
     let confirm = rfd::MessageDialog::new()
         .set_title("DPersonal")

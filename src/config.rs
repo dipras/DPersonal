@@ -33,6 +33,10 @@ pub struct Config {
     pub transcode_ttl_days: u32,
     /// ... and at most this many MB in total; the least recently watched goes first.
     pub transcode_cap_mb: u64,
+    /// Look for a newer release on GitHub a few seconds after start and twice a day.
+    pub check_updates: bool,
+    /// A version the user chose to skip (no reminder for it).
+    pub skip_update: String,
 }
 
 /// Who can reach the server.
@@ -101,6 +105,8 @@ impl Default for Config {
             sort_desc: true,
             transcode_ttl_days: 7,
             transcode_cap_mb: 5 * 1024,
+            check_updates: true,
+            skip_update: String::new(),
         }
     }
 }

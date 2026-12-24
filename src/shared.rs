@@ -437,6 +437,8 @@ pub struct Shared {
     pub web_gen: AtomicU64,
     /// Converted video for phones (see transcode.rs).
     pub transcoder: crate::transcode::Transcoder,
+    /// Newer release on GitHub, if any (see update.rs).
+    pub updater: crate::update::Updater,
 }
 
 impl Shared {
@@ -461,6 +463,7 @@ impl Shared {
             quit: AtomicBool::new(false),
             web_gen: AtomicU64::new(0),
             transcoder: crate::transcode::Transcoder::new(Config::cache_dir().join("transcode")),
+            updater: crate::update::Updater::new(),
         }
     }
 

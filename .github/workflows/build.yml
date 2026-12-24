@@ -105,12 +105,23 @@ jobs:
     needs: [windows, linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
+      # The app checks this list before it runs a downloaded update, and shows the notes in its "update" window.
+      - name: Checksums and release notes
+        run: |
+          (cd dist && sha256sum dpersonal-setup.exe dpersonal-linux-x86_64.tar.gz > SHA256SUMS)
+          v="${GITHUB_REF_NAME#v}"
+          tr -d '\r' < CHANGELOG.md | awk -v v="$v" '$0 == "## " v {f=1; next} /^## / {f=0} f' > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+          cat notes.md
+
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          generate_release_notes: true
+          body_path: notes.md

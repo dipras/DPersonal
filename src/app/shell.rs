@@ -22,6 +22,8 @@ impl App {
             self.ui_dialog(ctx);
             self.ui_game_dialog(ctx);
             self.ui_settings(ctx);
+            self.ui_update(ctx);
+            self.poll_update(ctx);
             self.ui_private_prompt(ctx);
             self.ui_toast(ctx);
         }
@@ -44,6 +46,7 @@ impl App {
             if icon_button(ui, icon::SETTINGS, "Settings").clicked() {
                 self.open_settings();
             }
+            self.update_pill(ui);
             let importing = self.shared.importing.load(Ordering::SeqCst);
             ui.add_enabled_ui(!importing, |ui| {
                 egui::menu::menu_custom_button(ui, primary("+  Add"), |ui| {
@@ -114,6 +117,7 @@ impl App {
             cache_mb: c.transcode_cap_mb,
             cache_stat: None,
             cache_at: None,
+            check_updates: c.check_updates,
             port_text: c.server_port.to_string(),
             port_msg: String::new(),
             port_ok: false,

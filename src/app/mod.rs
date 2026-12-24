@@ -38,6 +38,7 @@ mod motion;
 mod move_to;
 mod settings;
 mod shell;
+mod updates;
 mod tag_filter;
 mod theme;
 mod viewer;
@@ -224,6 +225,7 @@ struct SettingsForm {
     cache_mb: u64,
     cache_stat: Option<(u64, u64)>,
     cache_at: Option<std::time::Instant>,
+    check_updates: bool,
     /// Port as typed; applied with the Save button next to it.
     port_text: String,
     port_msg: String,
@@ -344,6 +346,9 @@ pub struct App {
     toast: Option<(String, Instant)>,
     /// Password being typed for an archive the importer asked about.
     archive_pw: String,
+    /// The "new version" window is open, and the version already announced with a toast.
+    update_open: bool,
+    update_seen: Option<String>,
 }
 
 impl App {
@@ -425,6 +430,8 @@ impl App {
             settings: None,
             toast: None,
             archive_pw: String::new(),
+            update_open: false,
+            update_seen: None,
         };
         if app.screen == Screen::Gallery {
             app.enter_gallery();

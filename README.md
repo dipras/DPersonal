@@ -31,6 +31,14 @@ It copies itself to `~/.local/bin` and adds an app menu entry (no root). `dperso
 
 Not on Linux: the Games tab (games already in a vault stay untouched), and drag & drop from the file manager on Wayland (use **+ Add**).
 
+### Updates
+
+A few seconds after start, and twice a day, DPersonal asks GitHub for the latest release of this repository. When it is newer, an **Update 1.x.y** button appears in the top bar. It opens a window with the release notes (the matching section of [CHANGELOG.md](CHANGELOG.md)) and **Update now**, **Later** and **Skip this version**.
+
+On Windows, **Update now** downloads `dpersonal-setup.exe` from that release, checks it against the SHA-256 GitHub publishes for it (`SHA256SUMS` is the fallback), closes DPersonal, installs over it and opens it again. Your library and settings stay. If the download or the checksum fails, nothing is run. This catches a broken or cut download; it is not a code signature, so an update is as trustworthy as the releases of this repository. On Linux the button opens the release page.
+
+Settings → **Check for updates** turns the checks off; **Check now** asks right away. Only the release is requested: nothing about you or your library is sent. Releases need `SHA256SUMS` and a `## <version>` section in CHANGELOG.md, both done by the release workflow.
+
 ## Library and private vault
 
 ```

@@ -1,6 +1,6 @@
 [package]
 name = "dpersonal"
-version = "1.5.0"
+version = "1.6.0"
 description = "Encrypted media vault with gallery and video player"
 edition = "2021"
 
@@ -40,6 +40,7 @@ qrcode = { version = "0.15.0", default-features = false }
 matroska-demuxer = "0.7"
 flate2 = "1"
 futures-util = { version = "0.3.34", default-features = false }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "json"] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.21", default-features = false }
