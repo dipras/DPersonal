@@ -36,6 +36,7 @@ mod game_list;
 mod import;
 mod motion;
 mod move_to;
+mod seek_preview;
 mod settings;
 mod shell;
 mod updates;

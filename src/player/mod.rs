@@ -91,6 +91,9 @@ pub struct Player {
     visible: bool,
     #[cfg(windows)]
     last_rect: [i32; 4],
+    /// The hole cut out of the video window now, and the size of the window it was cut for.
+    #[cfg(windows)]
+    cut: Option<([i32; 4], [i32; 2])>,
     #[cfg(not(windows))]
     video: Arc<crate::gl_video::GlVideo>,
     pub events: Receiver<PlayerEvent>,
@@ -189,6 +192,8 @@ impl Player {
             visible: false,
             #[cfg(windows)]
             last_rect: [0; 4],
+            #[cfg(windows)]
+            cut: None,
             #[cfg(not(windows))]
             video,
             events: rx,
@@ -324,6 +329,59 @@ impl Player {
         }
         #[cfg(not(windows))]
         let _ = rect;
+    }
+
+    /// Let the app draw over the playing video: cut a hole, a physical-pixel rect in the window like `set_rect`'s,
+    /// out of it, or None to close it. The video goes on around the hole, where hiding it altogether (as for a
+    /// menu) would blank it. Call after `set_rect`. (Linux: the video is part of the UI, nothing to cut.)
+    pub fn set_cutout(&mut self, hole: Option<[i32; 4]>) {
+        #[cfg(windows)]
+        {
+            let want = hole.filter(|_| self.visible).and_then(|h| hole_in(self.last_rect, h)).map(|rel| (rel, [self.last_rect[2], self.last_rect[3]]));
+            if want != self.cut {
+                win::cut_hole(self.child, want.map_or([0, 0], |w| w.1), want.map(|w| w.0));
+                self.cut = want;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = hole;
+    }
+}
+
+/// The part of `hole` inside the `video` rect (both `[x, y, width, height]` in the window), as `[x, y, width, height]`
+/// from the video's own top-left corner. None if they don't overlap.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn hole_in(video: [i32; 4], hole: [i32; 4]) -> Option<[i32; 4]> {
+    let (x0, y0) = (hole[0].max(video[0]), hole[1].max(video[1]));
+    let (x1, y1) = ((hole[0] + hole[2]).min(video[0] + video[2]), (hole[1] + hole[3]).min(video[1] + video[3]));
+    (x1 > x0 && y1 > y0).then_some([x0 - video[0], y0 - video[1], x1 - x0, y1 - y0])
+}
+
+#[cfg(test)]
+mod hole_tests {
+    use super::hole_in;
+
+    #[test]
+    fn hole_is_given_from_the_videos_corner() {
+        // Video at (0, 40), 1000 x 600; a hole inside it.
+        assert_eq!(hole_in([0, 40, 1000, 600], [300, 400, 150, 170]), Some([300, 360, 150, 170]));
+        assert_eq!(hole_in([10, 40, 1000, 600], [310, 400, 150, 170]), Some([300, 360, 150, 170]));
+    }
+
+    #[test]
+    fn hole_is_trimmed_to_the_video() {
+        let video = [0, 40, 1000, 600];
+        // Pokes out over the left edge, the top and the bottom.
+        assert_eq!(hole_in(video, [-20, 30, 100, 100]), Some([0, 0, 80, 90]));
+        assert_eq!(hole_in(video, [900, 600, 200, 200]), Some([900, 560, 100, 40]));
+    }
+
+    #[test]
+    fn hole_outside_the_video_is_nothing() {
+        let video = [0, 40, 1000, 600];
+        assert_eq!(hole_in(video, [100, 700, 50, 50]), None, "over the controls below");
+        assert_eq!(hole_in(video, [1000, 100, 50, 50]), None, "touching only the edge");
+        assert_eq!(hole_in(video, [100, 100, 0, 50]), None, "empty");
     }
 }
 

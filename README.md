@@ -132,6 +132,7 @@ On Windows, *Update now* downloads `dpersonal-setup.exe`, verifies its SHA-256 a
 ### Video player
 - Plays MKV and everything libmpv knows, with the subtitle tracks inside. SRT, VTT, ASS and SSA files next to a video are imported with it when the names match (`Film.mkv` + `Film.en.srt`, also inside a ZIP or RAR), or use **CC → Add subtitle file**. `J` switches subtitles. They are encrypted along with a private video.
 - **Continue watching**: a video resumes where you left it, and unfinished ones are listed on the home page (right-click to remove one). Clips under a minute aren't remembered. Positions live with the media, so they are encrypted in private, and friends never see them.
+- **Seek bar preview**: pointing at the seek bar shows the filmstrip frame nearest to that moment, with its time (just the time for a video that has no filmstrip yet).
 - **Size and codecs** of every photo and video are remembered (video: length, frame rate, codecs, rotation too) and shown in the viewer, for example `1920×1080 · 1080p`.
 
 ### Move, export and keep it safe

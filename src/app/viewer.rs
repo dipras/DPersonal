@@ -1,5 +1,6 @@
 //! Photo/video viewer and mpv polling.
 
+use super::seek_preview::{self, SeekHover};
 use super::*;
 use crate::subs;
 
@@ -364,12 +365,15 @@ impl App {
             });
         }
 
+        let mut seek_hover = None;
         if is_video {
             egui::TopBottomPanel::bottom("video_controls").frame(bar_frame().fill(Color32::BLACK)).show_separator_line(false).show(ctx, |ui| {
-                let (a, subs_open) = self.ui_video_controls(ui);
+                let (a, subs_open, hover) = self.ui_video_controls(ui);
                 action = a.or(action.take());
                 menu_open |= subs_open;
+                seek_hover = hover;
             });
+            self.warm_strip();
         }
 
         let ppp = ctx.pixels_per_point();
@@ -427,10 +431,14 @@ impl App {
                 }
             }
         });
-        // An open menu or dialog would be hidden behind the video window.
+        // The card over the seek bar lies over the video as well.
+        let hole = seek_hover.map(|h| seek_preview::physical(self.ui_seek_preview(ctx, h).expand(1.0), ppp));
+        // An open menu or dialog would be hidden behind the video window. The card isn't: the video window
+        // gets a hole where it is, and the video stays.
         let covered = menu_open || ctx.memory(|m| m.any_popup_open()) || self.dialog.is_some();
         if let Some(p) = &mut self.player {
             p.set_rect(if covered { None } else { video_rect });
+            p.set_cutout(if covered { None } else { hole });
         }
 
         if !ctx.wants_keyboard_input() && self.dialog.is_none() && self.settings.is_none() {
@@ -528,12 +536,14 @@ impl App {
         }
     }
 
-    /// Play/pause, seek bar, time, volume, prev/next. Also returns whether the subtitle menu is open.
-    pub(super) fn ui_video_controls(&mut self, ui: &mut egui::Ui) -> (Option<Action>, bool) {
-        let Some(p) = &self.player else { return (None, false) };
+    /// Play/pause, seek bar, time, volume, prev/next. Also returns whether the subtitle menu is open, and
+    /// where the pointer is on the seek bar if it is there.
+    pub(super) fn ui_video_controls(&mut self, ui: &mut egui::Ui) -> (Option<Action>, bool, Option<SeekHover>) {
+        let Some(p) = &self.player else { return (None, false, None) };
         let st = self.video;
         let mut action = None;
         let mut subs_open = false;
+        let mut hover = None;
         ui.horizontal(|ui| {
             if icon_button(ui, icon::PREV, "Previous (PgUp)").clicked() {
                 action = Some(Action::Step(-1));
@@ -581,9 +591,15 @@ impl App {
                         self.video.pos = pos;
                         self.seek_drag = None;
                     }
+                    // Nothing to point at in a video that hasn't loaded yet.
+                    if st.duration > 0.0 && (r.hovered() || r.dragged()) {
+                        if let Some(at) = ui.input(|i| i.pointer.latest_pos()) {
+                            hover = Some(SeekHover { x: at.x, bar_top: r.rect.top(), frac: seek_preview::rail_fraction(at.x, r.rect) });
+                        }
+                    }
                 });
             });
         });
-        (action, subs_open)
+        (action, subs_open, hover)
     }
 }
