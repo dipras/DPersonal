@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.2
+
+### Fixed
+- **The subtitle (CC) and ⋯ menus were covered by the video on Windows.** In the video viewer, the CC menu (subtitle tracks, **Add subtitle file…**) and the ⋯ menu (**Save as…**, **Move to…**) opened underneath the video, so their items were cut off or couldn't be seen. The video now steps aside while one of them is open and comes back when it closes.
+
+### Notes
+- Internal clean-up, no change in behaviour: the video player and the phone/web server were each split into smaller modules, and their repeated set-up code is shared.
+- Pull requests to `main` are now built and tested on Windows and Linux before they can be merged and tagged.
+
 ## 1.7.1
 
 ### Changed
