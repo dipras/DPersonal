@@ -29,6 +29,8 @@ pub struct Config {
     /// Order of media and albums.
     pub sort_by: SortBy,
     pub sort_desc: bool,
+    /// The "Continue watching" row on the albums home is folded away to its title.
+    pub continue_collapsed: bool,
     /// Phone quality: converted video is kept this many days after it was last watched (0 = until the size limit).
     pub transcode_ttl_days: u32,
     /// ... and at most this many MB in total; the least recently watched goes first.
@@ -103,6 +105,7 @@ impl Default for Config {
             server_pwa: false,
             sort_by: SortBy::Added,
             sort_desc: true,
+            continue_collapsed: false,
             transcode_ttl_days: 7,
             transcode_cap_mb: 5 * 1024,
             check_updates: true,
@@ -164,5 +167,24 @@ impl Config {
         }
         fs::write(path, serde_json::to_vec_pretty(self)?)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continue_row_setting_defaults_to_shown_and_persists() {
+        // A config written before the setting existed.
+        let old: Config = serde_json::from_str(r#"{"sort_desc": false, "auto_lock_minutes": 3}"#).unwrap();
+        assert!(!old.continue_collapsed);
+        assert!(!old.sort_desc && old.auto_lock_minutes == 3);
+
+        let path = std::env::temp_dir().join(format!("dpv-cfg-{}", crate::crypto::random_id())).join("config.json");
+        let folded = Config { continue_collapsed: true, ..Config::default() };
+        folded.save(&path).unwrap();
+        assert!(Config::load(&path).continue_collapsed);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

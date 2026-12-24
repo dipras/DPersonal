@@ -142,7 +142,8 @@ impl App {
         }
     }
 
-    /// "Continue watching": one row of videos left in the middle. Returns the clicked one.
+    /// "Continue watching": one row of videos left in the middle, folded to its title by a click on it (kept in the
+    /// settings). Returns the clicked video.
     fn ui_unfinished(&mut self, ui: &mut egui::Ui) -> Option<String> {
         if self.unfinished.is_empty() {
             return None;
@@ -151,9 +152,24 @@ impl App {
         const W: f32 = 176.0;
         let (cover_h, h) = (W * 9.0 / 16.0, W * 9.0 / 16.0 + 24.0);
         let fit = ((ui.available_width() + 12.0) / (W + 12.0)).floor().max(1.0) as usize;
-        section_label(ui, "Continue watching");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
+
+        let collapsed = self.shared.config.lock().unwrap().continue_collapsed;
+        let unfolded = ease(ui.ctx().animate_bool_with_time(egui::Id::new("continue_unfolded"), !collapsed, 0.18));
+        // Folded, the title says how many are waiting.
+        let title = if collapsed { format!("Continue watching · {}", self.unfinished.len()) } else { "Continue watching".to_string() };
+        if collapse_label(ui, &title, unfolded, if collapsed { "Show" } else { "Hide" }).clicked() {
+            self.shared.config.lock().unwrap().continue_collapsed = !collapsed;
+            let _ = self.shared.save_config();
+        }
+        if unfolded > 0.0 {
+            // The row slides open and shut inside a clipped box of growing height.
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h * unfolded), Sense::hover());
+            let area = Rect::from_min_size(rect.min, vec2(rect.width(), h));
+            let mut row = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Min)));
+            row.set_clip_rect(rect.intersect(ui.clip_rect()));
+            row.set_opacity(unfolded);
+            row.spacing_mut().item_spacing.x = 12.0;
+            let ui = &mut row;
             for i in self.unfinished.iter().copied().take(fit).collect::<Vec<_>>() {
                 let (id, name, thumb, r) = {
                     let it = &self.items[i];
@@ -188,8 +204,8 @@ impl App {
                     }
                 });
             }
-        });
-        ui.add_space(14.0);
+        }
+        ui.add_space(8.0 + 6.0 * unfolded);
         section_label(ui, "Albums");
         if let (Some(id), Some(sess)) = (forget, self.shared.session()) {
             match sess.set_position(&id, 0.0, 0.0) {

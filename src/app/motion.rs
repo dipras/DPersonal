@@ -91,6 +91,27 @@ pub(super) fn paint_icon(p: &egui::Painter, ico: Ico, c: egui::Pos2, size: f32, 
     }
 }
 
+/// A chevron that turns from pointing right (`open` 0) to pointing down (`open` 1).
+pub(super) fn paint_chevron(p: &egui::Painter, c: egui::Pos2, size: f32, open: f32, color: Color32) {
+    let a = open.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+    let (sin, cos) = a.sin_cos();
+    let at = |x: f32, y: f32| c + vec2((x * cos - y * sin) * size, (x * sin + y * cos) * size);
+    let line = Stroke::new((size * 0.14).max(1.4), color);
+    p.add(egui::Shape::line(vec![at(-0.2, -0.34), at(0.16, 0.0), at(-0.2, 0.34)], line));
+}
+
+/// A section title that folds what is below it: chevron and text, brighter under the pointer. `open` is how far
+/// the section is unfolded now (0..1, animated by the caller). Click it to fold or unfold.
+pub(super) fn collapse_label(ui: &mut egui::Ui, text: &str, open: f32, tip: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(13.0), Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, galley.size().y.max(18.0) + 4.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    let color = if resp.hovered() { TEXT } else { MUTED };
+    paint_chevron(ui.painter(), pos2(rect.left() + 8.0, rect.center().y), 12.0, open, color);
+    ui.painter().galley(pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, color);
+    resp
+}
+
 /// Square button with a drawn icon.
 pub(super) fn ico_button(ui: &mut egui::Ui, ico: Ico, tip: &str) -> egui::Response {
     let r = ui.add(egui::Button::new("").min_size(vec2(34.0, 30.0)));
@@ -206,4 +227,38 @@ pub(super) fn one_line(p: &egui::Painter, text: &str, size: f32, color: Color32,
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color);
     job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, ..Default::default() };
     p.layout_job(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One frame with only the section title in it; returns whether it was clicked and where it is.
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>) -> (bool, Rect) {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 200.0))), events, ..Default::default() };
+        let mut out = (false, Rect::NOTHING);
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let r = collapse_label(ui, "Continue watching", 1.0, "Hide");
+                out = (r.clicked(), r.rect);
+            });
+        });
+        out
+    }
+
+    #[test]
+    fn collapse_label_reports_a_click_on_it_and_only_there() {
+        let ctx = egui::Context::default();
+        let (_, rect) = frame(&ctx, vec![]);
+        assert!(rect.width() > 100.0 && rect.height() >= 18.0, "{rect:?}");
+
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let click = |ctx: &egui::Context, pos| {
+            frame(ctx, vec![egui::Event::PointerMoved(pos)]);
+            frame(ctx, vec![button(pos, true)]);
+            frame(ctx, vec![button(pos, false)]).0
+        };
+        assert!(click(&ctx, rect.center()));
+        assert!(!click(&ctx, rect.right_bottom() + vec2(60.0, 60.0)));
+    }
 }
