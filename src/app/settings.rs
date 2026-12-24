@@ -136,10 +136,19 @@ impl App {
                     if !https && bind != Bind::Localhost {
                         ui.label(RichText::new("Not encrypted: others on the network can read passwords and media. Fine over Tailscale.").color(DANGER).small());
                     }
-                    if https && bind != Bind::Localhost {
+                    if bind != Bind::Localhost {
+                        // Needs HTTPS: shown off and greyed out without it.
+                        if !https {
+                            pwa = false;
+                        }
                         row(ui, "Install as app", |ui| {
-                            switch(ui, &mut pwa, "Install as app").on_hover_text("Optional. Lets a phone install DPersonal as an app, after it installs a certificate from this PC once.");
+                            ui.add_enabled_ui(https, |ui| {
+                                switch(ui, &mut pwa, "Install as app").on_hover_text("Optional. Lets a phone install DPersonal as an app, after it installs a certificate from this PC once.");
+                            });
                         });
+                        if !https {
+                            ui.label(RichText::new("Requires HTTPS. Turn HTTPS on to install DPersonal as an app.").color(MUTED).small());
+                        }
                     }
                     if url.is_none() && !server_err.is_empty() {
                         ui.label(RichText::new(&server_err).color(DANGER));
