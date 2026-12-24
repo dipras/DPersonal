@@ -1,0 +1,49 @@
+//! The child window mpv draws into on Windows (`wid`).
+
+use std::ffi::c_void;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+pub fn create_child(parent: isize) -> isize {
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    unsafe {
+        // Keep the main window's GL output from painting over the video.
+        let style = GetWindowLongPtrW(parent as *mut c_void, GWL_STYLE);
+        SetWindowLongPtrW(parent as *mut c_void, GWL_STYLE, style | WS_CLIPCHILDREN as isize);
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_CLIPSIBLINGS,
+            0,
+            0,
+            1,
+            1,
+            parent as *mut c_void,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        ) as isize
+    }
+}
+
+pub fn place(child: isize, x: i32, y: i32, w: i32, h: i32) {
+    unsafe {
+        SetWindowPos(
+            child as *mut c_void,
+            std::ptr::null_mut(),
+            x,
+            y,
+            w.max(1),
+            h.max(1),
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+pub fn hide(child: isize, parent: isize) {
+    unsafe {
+        ShowWindow(child as *mut c_void, SW_HIDE);
+        SetFocus(parent as *mut c_void);
+    }
+}

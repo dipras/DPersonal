@@ -1,0 +1,378 @@
+//! Video player on libmpv, loaded at runtime (libmpv-2.dll / libmpv.so.2).
+//!
+//! - Windows: mpv renders into a child HWND inside the app window (`wid`).
+//!   Linux: into a texture drawn by egui (see `gl_video`).
+//! - Media is read through a custom `vault://<id>` stream: chunks are decrypted in memory
+//!   on demand. No plaintext on disk, no network port.
+//!
+//! mpv is used three ways. `Player` (here) shows a video; `Prober` reads what a video is made of;
+//! `Encoder` converts it for the phone. `ffi` is libmpv itself and `stream` is `vault://`.
+
+mod encoder;
+mod ffi;
+mod prober;
+mod stream;
+#[cfg(windows)]
+mod win;
+
+#[cfg(test)]
+pub mod tests;
+
+pub use encoder::{EncodeSpec, EncodeState, Encoder, SEG_SECS};
+pub use prober::{Probed, Prober};
+
+use std::ffi::{c_void, CStr};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+
+use ffi::{
+    Api, Frame, Inner, MpvEventClientMessage, MpvEventEndFile, MPV_END_FILE_REASON_ERROR, MPV_EVENT_CLIENT_MESSAGE, MPV_EVENT_END_FILE,
+    MPV_EVENT_FILE_LOADED, MPV_EVENT_SHUTDOWN,
+};
+use stream::stream_open;
+
+use crate::shared::Shared;
+
+/// Handle usable from other threads (e.g. grabbing a thumbnail).
+#[derive(Clone)]
+pub struct PlayerHandle(Arc<Inner>);
+
+impl PlayerHandle {
+    pub fn screenshot_rgb(&self) -> Option<Frame> {
+        self.0.screenshot_rgb()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlayerEvent {
+    Close,
+    Next,
+    Prev,
+    Fullscreen,
+    FileLoaded,
+    EndFileError,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VideoState {
+    pub paused: bool,
+    pub pos: f64,
+    pub duration: f64,
+    pub volume: f64,
+    pub muted: bool,
+}
+
+/// A subtitle track of the playing video.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubTrack {
+    pub id: i64,
+    pub label: String,
+    pub selected: bool,
+    /// Object id, for a subtitle file added to the video.
+    pub file: Option<String>,
+}
+
+/// The app window's HWND.
+#[cfg(windows)]
+pub type VideoHost = isize;
+#[cfg(not(windows))]
+pub use crate::gl_video::VideoHost;
+
+pub struct Player {
+    inner: Arc<Inner>,
+    #[cfg(windows)]
+    parent: isize,
+    #[cfg(windows)]
+    child: isize,
+    #[cfg(windows)]
+    visible: bool,
+    #[cfg(windows)]
+    last_rect: [i32; 4],
+    #[cfg(not(windows))]
+    video: Arc<crate::gl_video::GlVideo>,
+    pub events: Receiver<PlayerEvent>,
+}
+
+impl Player {
+    pub fn new(host: VideoHost, shared: Arc<Shared>) -> Result<Self> {
+        let api = Api::load()?;
+        #[cfg(windows)]
+        let child = win::create_child(host);
+        #[cfg(windows)]
+        if child == 0 {
+            anyhow::bail!("can't create video window");
+        }
+        #[cfg(windows)]
+        let output = ("wid", child.to_string());
+        #[cfg(not(windows))]
+        let output = ("vo", "libmpv".to_string());
+        let handle = api.new_handle(&[
+            ("config", "no"), // ignore the user's mpv.conf
+            ("terminal", "no"),
+            (output.0, &output.1),
+            ("hwdec", "auto-safe"),
+            ("keep-open", "yes"),
+            ("idle", "yes"),
+            ("force-window", "yes"),
+            ("osc", "no"), // controls are drawn by the app
+            ("input-default-bindings", "yes"),
+            ("input-vo-keyboard", "yes"),
+            ("ytdl", "no"),
+            ("load-scripts", "no"),
+            ("resume-playback", "no"),
+            ("sub-auto", "no"), // added by the app
+            ("save-position-on-quit", "no"),
+            ("cache", "yes"),
+            ("cache-on-disk", "no"), // RAM only
+            ("demuxer-max-bytes", "256MiB"),
+            ("demuxer-max-back-bytes", "64MiB"),
+            ("image-display-duration", "inf"),
+        ])?;
+
+        // Register vault://. The Shared pointer is leaked on purpose (lives for the app's lifetime).
+        let notifier = shared.clone();
+        let user = Arc::into_raw(shared) as *mut c_void;
+        api.register_vault(handle, user, stream_open)?;
+
+        // Before the first file: without it vo=libmpv has nowhere to draw.
+        #[cfg(not(windows))]
+        let video = match crate::gl_video::GlVideo::new(api.render, handle, host, &notifier) {
+            Ok(v) => Arc::new(v),
+            Err(e) => {
+                unsafe { (api.terminate_destroy)(handle) };
+                return Err(e);
+            }
+        };
+
+        let inner = Arc::new(Inner { api, handle, alive: Mutex::new(true) });
+
+        // Screenshots disabled: they would write plaintext to disk.
+        let binds: &[(&str, &str)] = &[
+            ("ESC", "script-message dp-close"),
+            ("q", "script-message dp-close"),
+            ("Q", "script-message dp-close"),
+            ("ctrl+w", "script-message dp-close"),
+            ("CLOSE_WIN", "script-message dp-close"),
+            ("f", "script-message dp-fullscreen"),
+            ("MBTN_LEFT", "script-message dp-prev"),
+            ("MBTN_RIGHT", "script-message dp-next"),
+            ("MBTN_LEFT_DBL", "ignore"),
+            ("MBTN_RIGHT_DBL", "ignore"),
+            ("MBTN_BACK", "script-message dp-prev"),
+            ("MBTN_FORWARD", "script-message dp-next"),
+            ("MBTN_MID", "cycle pause"),
+            ("PGDWN", "script-message dp-next"),
+            ("PGUP", "script-message dp-prev"),
+            ("s", "ignore"),
+            ("S", "ignore"),
+            ("ctrl+s", "ignore"),
+            ("alt+s", "ignore"),
+        ];
+        for (key, cmd) in binds {
+            let _ = inner.command(&["keybind", key, cmd]);
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let ev_inner = inner.clone();
+        std::thread::spawn(move || event_loop(ev_inner, tx, notifier));
+
+        Ok(Self {
+            inner,
+            #[cfg(windows)]
+            parent: host,
+            #[cfg(windows)]
+            child,
+            #[cfg(windows)]
+            visible: false,
+            #[cfg(windows)]
+            last_rect: [0; 4],
+            #[cfg(not(windows))]
+            video,
+            events: rx,
+        })
+    }
+
+    pub fn handle(&self) -> PlayerHandle {
+        PlayerHandle(self.inner.clone())
+    }
+
+    /// Play a video, from `start` seconds if given.
+    pub fn load(&self, item_id: &str, start: Option<u32>) -> Result<()> {
+        // An option, not a seek afterwards: the first frame shown is the right one.
+        let _ = self.inner.command(&["set", "start", &start.map_or("none".into(), |s| s.to_string())]);
+        self.inner.command(&["loadfile", &format!("vault://{item_id}"), "replace"])?;
+        let _ = self.inner.command(&["set", "pause", "no"]);
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        let _ = self.inner.command(&["stop"]);
+    }
+
+    /// Shut mpv down; `PlayerEvent::Shutdown` follows once it is destroyed.
+    pub fn quit(&self) {
+        #[cfg(not(windows))]
+        self.video.free();
+        let _ = self.inner.command(&["quit"]);
+    }
+
+    pub fn state(&self) -> VideoState {
+        let s = |n: &str| self.inner.get_string(n);
+        let f = |n: &str| s(n).and_then(|v| v.parse::<f64>().ok());
+        VideoState {
+            paused: s("pause").as_deref() == Some("yes"),
+            pos: f("time-pos").unwrap_or(0.0),
+            duration: f("duration").unwrap_or(0.0),
+            volume: f("volume").unwrap_or(100.0),
+            muted: s("mute").as_deref() == Some("yes"),
+        }
+    }
+
+    pub fn toggle_pause(&self) {
+        let st = self.state();
+        // At the end (keep-open): play again from the start.
+        if st.paused && st.duration > 0.0 && st.pos >= st.duration - 0.25 {
+            self.seek(0.0);
+        }
+        let _ = self.inner.command(&["cycle", "pause"]);
+    }
+
+    pub fn seek(&self, secs: f64) {
+        let _ = self.inner.command(&["seek", &format!("{:.3}", secs.max(0.0)), "absolute+exact"]);
+    }
+
+    pub fn seek_by(&self, secs: f64) {
+        let _ = self.inner.command(&["seek", &format!("{secs:.3}"), "relative"]);
+    }
+
+    pub fn set_volume(&self, v: f64) {
+        let _ = self.inner.command(&["set", "volume", &format!("{:.0}", v.clamp(0.0, 130.0))]);
+        let _ = self.inner.command(&["set", "mute", "no"]);
+    }
+
+    pub fn sub_tracks(&self) -> Vec<SubTrack> {
+        let s = |n: String| self.inner.get_string(&n);
+        let count: usize = s("track-list/count".into()).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut out = Vec::new();
+        for i in 0..count {
+            let f = |k: &str| s(format!("track-list/{i}/{k}"));
+            if f("type").as_deref() != Some("sub") {
+                continue;
+            }
+            let Some(id) = f("id").and_then(|v| v.parse().ok()) else { continue };
+            let file = f("external-filename").and_then(|u| u.strip_prefix("vault://").map(str::to_string));
+            let title = f("title");
+            let label = match (&file, title) {
+                (Some(_), Some(t)) => t,
+                (_, t) => crate::subs::track_label(t.as_deref(), f("lang").as_deref(), out.len() as u64 + 1),
+            };
+            out.push(SubTrack { id, label, selected: f("selected").as_deref() == Some("yes"), file });
+        }
+        out
+    }
+
+    /// Load a subtitle file (object `id`) for the current video.
+    pub fn add_sub(&self, id: &str, label: &str, select: bool) -> Result<()> {
+        self.inner.command(&["sub-add", &format!("vault://{id}"), if select { "select" } else { "auto" }, label])
+    }
+
+    pub fn remove_sub(&self, track: i64) {
+        let _ = self.inner.command(&["sub-remove", &track.to_string()]);
+    }
+
+    /// Show a subtitle track; None = off.
+    pub fn select_sub(&self, track: Option<i64>) {
+        let _ = self.inner.command(&["set", "sid", &track.map_or("no".into(), |t| t.to_string())]);
+        let _ = self.inner.command(&["set", "sub-visibility", "yes"]);
+    }
+
+    /// Next subtitle track, then off.
+    pub fn cycle_sub(&self) {
+        let _ = self.inner.command(&["cycle", "sub"]);
+    }
+
+    pub fn toggle_mute(&self) {
+        let _ = self.inner.command(&["cycle", "mute"]);
+    }
+
+    /// The current frame as an egui shape filling `rect`.
+    #[cfg(not(windows))]
+    pub fn shape(&self, rect: eframe::egui::Rect) -> eframe::egui::Shape {
+        self.video.shape(rect)
+    }
+
+    /// Place the video at a physical-pixel rect inside the window, or hide it. (Linux: it is part of the UI, see `shape`.)
+    pub fn set_rect(&mut self, rect: Option<[i32; 4]>) {
+        #[cfg(windows)]
+        match rect {
+            Some(r) => {
+                if !self.visible || r != self.last_rect {
+                    win::place(self.child, r[0], r[1], r[2], r[3]);
+                    self.visible = true;
+                    self.last_rect = r;
+                }
+            }
+            None => {
+                if self.visible {
+                    win::hide(self.child, self.parent);
+                    self.visible = false;
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = rect;
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.quit();
+    }
+}
+
+fn event_loop(inner: Arc<Inner>, tx: mpsc::Sender<PlayerEvent>, shared: Arc<Shared>) {
+    loop {
+        // SAFETY: only this thread calls mpv_wait_event.
+        let ev = unsafe { &*(inner.api.wait_event)(inner.handle, -1.0) };
+        let out = match ev.event_id {
+            MPV_EVENT_SHUTDOWN => {
+                let mut alive = inner.alive.lock().unwrap();
+                *alive = false;
+                unsafe { (inner.api.terminate_destroy)(inner.handle) };
+                drop(alive);
+                let _ = tx.send(PlayerEvent::Shutdown);
+                shared.notify();
+                return;
+            }
+            MPV_EVENT_FILE_LOADED => Some(PlayerEvent::FileLoaded),
+            MPV_EVENT_END_FILE if !ev.data.is_null() => {
+                let ef = unsafe { &*(ev.data as *const MpvEventEndFile) };
+                (ef.reason == MPV_END_FILE_REASON_ERROR).then_some(PlayerEvent::EndFileError)
+            }
+            MPV_EVENT_CLIENT_MESSAGE if !ev.data.is_null() => unsafe {
+                let m = &*(ev.data as *const MpvEventClientMessage);
+                if m.num_args >= 1 {
+                    match CStr::from_ptr(*m.args).to_str().unwrap_or("") {
+                        "dp-close" => Some(PlayerEvent::Close),
+                        "dp-next" => Some(PlayerEvent::Next),
+                        "dp-prev" => Some(PlayerEvent::Prev),
+                        "dp-fullscreen" => Some(PlayerEvent::Fullscreen),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            },
+            _ => None,
+        };
+        if let Some(e) = out {
+            if tx.send(e).is_err() {
+                return;
+            }
+            shared.notify();
+        }
+    }
+}
