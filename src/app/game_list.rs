@@ -315,6 +315,7 @@ impl App {
             GameAct::Play(g) => games::play(self.shared.clone(), g),
             GameAct::Stop(id) => games::stop(self.shared.clone(), id),
             GameAct::Browse(g) => games::browse(self.shared.clone(), g),
+            GameAct::Details(g) => self.open_game_details(&g),
             GameAct::Edit(g) => {
                 let mut exes = g.exes.clone();
                 if !exes.contains(&g.exe) {
@@ -961,7 +962,7 @@ fn game_metrics(avail: f32) -> (usize, f32, f32, f32) {
 }
 
 /// What a mounted game's status pill (or list column) says, and in which colour.
-fn mount_status(m: games::Mount) -> (String, Color32) {
+pub(super) fn mount_status(m: games::Mount) -> (String, Color32) {
     match m.state {
         MountState::Mounting => ("Starting…".to_string(), MUTED),
         MountState::Running => (format!("Running · {}:", m.letter), OK),
@@ -1017,6 +1018,10 @@ fn game_menu(ui: &mut egui::Ui, g: &Game, mount: Option<games::Mount>, vc_ok: bo
     }
     if ui.button("Edit…").clicked() {
         act = Some(GameAct::Edit(g.clone()));
+        ui.close_menu();
+    }
+    if ui.button("Details").clicked() {
+        act = Some(GameAct::Details(g.clone()));
         ui.close_menu();
     }
     // In the click popup the tags open in place (a submenu needs a real menu around it).

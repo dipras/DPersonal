@@ -261,3 +261,10 @@ body.selecting .upanel { bottom: calc(68px + var(--sab)); width: min(420px, calc
 .row-more { position: absolute; top: 50%; right: 2px; transform: translateY(-50%); width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 12px; color: var(--muted); }
 .row-more:active { background: var(--surface2); }
 .check.inline { position: static; flex: none; }
+
+/* details sheet */
+.detail-rows { gap: 0; padding-bottom: 4px; }
+.detail-row { display: flex; gap: 14px; padding: 10px 8px; border-bottom: 1px solid var(--border); font-size: 15px; line-height: 20px; flex: none; }
+.detail-row:last-child { border-bottom: 0; }
+.detail-k { flex: 0 0 104px; color: var(--muted); }
+.detail-v { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-line; user-select: text; -webkit-user-select: text; }

@@ -80,6 +80,11 @@ pub(super) fn view_toggle(ui: &mut egui::Ui, now: crate::config::ViewMode) -> Op
 
 /// Local calendar date of a Unix time: (year, month 1-12, day).
 fn local_date(ts: u64) -> Option<(i32, u8, u8)> {
+    local_time(ts).map(|(y, m, d, _, _)| (y, m, d))
+}
+
+/// Local date and time of a Unix time: (year, month 1-12, day, hour, minute).
+fn local_time(ts: u64) -> Option<(i32, u8, u8, u8, u8)> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::SYSTEMTIME;
@@ -98,7 +103,7 @@ fn local_date(ts: u64) -> Option<(i32, u8, u8)> {
         // SAFETY: both pointers are to live SYSTEMTIMEs; a null zone means the current one.
         let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
         let ok = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) };
-        (ok != 0).then(|| (i32::from(local.wYear), local.wMonth as u8, local.wDay as u8))
+        (ok != 0).then(|| (i32::from(local.wYear), local.wMonth as u8, local.wDay as u8, local.wHour as u8, local.wMinute as u8))
     }
     #[cfg(not(windows))]
     {
@@ -108,7 +113,7 @@ fn local_date(ts: u64) -> Option<(i32, u8, u8)> {
         if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
             return None;
         }
-        Some((tm.tm_year + 1900, (tm.tm_mon + 1) as u8, tm.tm_mday as u8))
+        Some((tm.tm_year + 1900, (tm.tm_mon + 1) as u8, tm.tm_mday as u8, tm.tm_hour as u8, tm.tm_min as u8))
     }
 }
 
@@ -123,6 +128,14 @@ pub(super) fn fmt_date(ts: u64) -> String {
         return String::new();
     }
     local_date(ts).map(|(y, m, d)| format_date(y, m, d)).unwrap_or_default()
+}
+
+/// "12 Mar 2026, 14:05" in the computer's time zone; empty for 0 (no date known).
+pub(super) fn fmt_datetime(ts: u64) -> String {
+    if ts == 0 {
+        return String::new();
+    }
+    local_time(ts).map(|(y, m, d, h, min)| format!("{}, {h:02}:{min:02}", format_date(y, m, d))).unwrap_or_default()
 }
 
 /// The date a list shows for an item: the one it is sorted by (added to the library, or the file's own date).
@@ -445,6 +458,23 @@ pub(super) fn fmt_size(n: u64) -> String {
     }
 }
 
+/// "3.1 MB (3,254,780 bytes)": the size as people read it and to the byte. Under a KB just "812 bytes".
+pub(super) fn fmt_size_exact(n: u64) -> String {
+    let digits = n.to_string();
+    let mut bytes = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            bytes.push(',');
+        }
+        bytes.push(c);
+    }
+    match n {
+        1 => "1 byte".to_string(),
+        0..=1023 => format!("{bytes} bytes"),
+        _ => format!("{} ({bytes} bytes)", fmt_size(n)),
+    }
+}
+
 pub(super) fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -546,6 +576,31 @@ mod tests {
         let local = time::Date::from_calendar_date(y, time::Month::try_from(m).unwrap(), d).unwrap();
         let utc = time::OffsetDateTime::from_unix_timestamp(ts as i64).unwrap().date();
         assert!((local - utc).whole_days().abs() <= 1, "{local} vs {utc}");
+    }
+
+    #[test]
+    fn sizes_come_with_the_exact_byte_count_and_times_with_the_clock() {
+        for (n, want) in [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (812, "812 bytes"),
+            (1023, "1,023 bytes"),
+            (1024, "1.0 KB (1,024 bytes)"),
+            (3_254_780, "3.1 MB (3,254,780 bytes)"),
+            (1_000_000_000_000, "931.3 GB (1,000,000,000,000 bytes)"),
+        ] {
+            assert_eq!(fmt_size_exact(n), want);
+        }
+
+        assert_eq!(fmt_datetime(0), "", "no date known");
+        // The same moment, read in the local zone: a whole number of quarter hours from UTC.
+        let ts = 1_773_000_000u64;
+        let (_, _, _, h, min) = local_time(ts).expect("a local time");
+        let utc = time::OffsetDateTime::from_unix_timestamp(ts as i64).unwrap();
+        let apart = (i32::from(h) * 60 + i32::from(min)) - (i32::from(utc.hour()) * 60 + i32::from(utc.minute()));
+        assert_eq!(apart.rem_euclid(15), 0, "{h}:{min} against {}:{}", utc.hour(), utc.minute());
+        let text = fmt_datetime(ts);
+        assert!(text.ends_with(&format!(", {h:02}:{min:02}")) && text.contains("2026"), "{text}");
     }
 
     fn item(json: &str) -> Item {

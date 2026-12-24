@@ -344,6 +344,10 @@ impl App {
                                 action = Some(Action::Move);
                                 ui.close_menu();
                             }
+                            if ui.button("Details").clicked() {
+                                action = Some(Action::Details);
+                                ui.close_menu();
+                            }
                         });
                         menu_open |= Self::menu_is_open(ui.ctx(), bar_id);
                     });
@@ -435,13 +439,13 @@ impl App {
         let hole = seek_hover.map(|h| seek_preview::physical(self.ui_seek_preview(ctx, h).expand(1.0), ppp));
         // An open menu or dialog would be hidden behind the video window. The card isn't: the video window
         // gets a hole where it is, and the video stays.
-        let covered = menu_open || ctx.memory(|m| m.any_popup_open()) || self.dialog.is_some();
+        let covered = menu_open || ctx.memory(|m| m.any_popup_open()) || self.dialog.is_some() || self.details.is_some();
         if let Some(p) = &mut self.player {
             p.set_rect(if covered { None } else { video_rect });
             p.set_cutout(if covered { None } else { hole });
         }
 
-        if !ctx.wants_keyboard_input() && self.dialog.is_none() && self.settings.is_none() {
+        if !ctx.wants_keyboard_input() && self.dialog.is_none() && self.details.is_none() && self.settings.is_none() {
             let player = self.player.as_ref().filter(|_| is_video);
             ctx.input(|i| {
                 if i.pointer.button_pressed(PointerButton::Extra1) {
@@ -502,6 +506,11 @@ impl App {
                 }
             }
             Some(Action::SaveAs) => self.save_current_as(),
+            Some(Action::Details) => {
+                if let Some(it) = self.viewer.as_ref().map(|v| v.item.clone()) {
+                    self.open_media_details(&it);
+                }
+            }
             Some(Action::AddSub) => {
                 if let Some(files) = rfd::FileDialog::new().set_title("Subtitles").add_filter("Subtitles", subs::EXTENSIONS).pick_files() {
                     self.add_subs(&files);

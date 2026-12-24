@@ -31,6 +31,7 @@ mod album;
 mod albums;
 mod auth;
 mod data;
+mod details;
 mod dialogs;
 mod game_list;
 mod import;
@@ -137,6 +138,7 @@ enum GameAct {
     Stop(String),
     Browse(Game),
     Edit(Game),
+    Details(Game),
     Delete(Game),
     SetCover(String),
     RemoveCover(String),
@@ -196,6 +198,7 @@ enum Action {
     Move,
     SetCover,
     SaveAs,
+    Details,
     Tag(String),
     Untag(String),
     AddSub,
@@ -374,6 +377,8 @@ pub struct App {
     seek_drag: Option<f64>,
 
     dialog: Option<Dialog>,
+    /// The details of a photo, a video or a game (right-click, or ⋯).
+    details: Option<details::Details>,
     settings: Option<SettingsForm>,
     toast: Option<(String, Instant)>,
     /// Password being typed for an archive the importer asked about.
@@ -463,6 +468,7 @@ impl App {
             video: VideoState::default(),
             seek_drag: None,
             dialog: None,
+            details: None,
             settings: None,
             toast: None,
             archive_pw: String::new(),

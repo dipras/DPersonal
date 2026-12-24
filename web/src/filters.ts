@@ -76,6 +76,42 @@ export function mediaInfo(m: NonNullable<Item['media']>): string {
 export const formatDate = (seconds: number) =>
   seconds > 0 ? new Date(seconds * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 
+/** "3.1 MB (3,254,780 bytes)": the size as people read it, and to the byte. Under a KB just "812 bytes". */
+export function formatSizeExact(n: number): string {
+  const bytes = n === 1 ? '1 byte' : `${n.toLocaleString('en-US')} bytes`;
+  return n < 1024 ? bytes : `${formatSize(n)} (${bytes})`;
+}
+
+/** "12 Mar 2026, 14:05" in the phone's own time zone and language; empty when no date is known (0). */
+export const formatDateTime = (seconds: number) =>
+  seconds > 0 ? new Date(seconds * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+
+/** Everything the phone knows about a photo or video, as label / value rows (what has no value is left out). */
+export function itemRows(i: Item): [string, string][] {
+  const video = i.kind === 'video';
+  const m = i.media && i.media.w > 0 ? i.media : null;
+  let dims = 'Not known yet';
+  if (m && video) dims = m.label !== `${m.h}p` ? `${m.w}×${m.h} · ${m.label}` : `${m.w}×${m.h}`;
+  else if (m) { const mp = (m.w * m.h) / 1e6; dims = mp >= 0.1 ? `${m.w}×${m.h} · ${mp.toFixed(1)} MP` : `${m.w}×${m.h}`; }
+  const onPhone = !i.playable ? 'Not available on the phone' : i.direct === false ? 'Converted by the laptop while playing' : 'As it is';
+  const resume = video && i.resume && i.resume > 0 ? formatDuration(i.resume) + (m && m.dur > 0 ? ' of ' + formatDuration(m.dur) : '') : '';
+  const rows: [string, string][] = [
+    ['Name', i.name],
+    ['Type', (video ? 'Video' : 'Photo') + (i.mime ? ' · ' + i.mime : '')],
+    ['Size', formatSizeExact(i.size)],
+    ['Dimensions', dims],
+    ['Duration', video && m && m.dur > 0 ? formatDuration(m.dur) : ''],
+    ['Video codec', video && m ? m.vcodec : ''],
+    ['Audio codec', m ? m.acodec : ''],
+    ['Added', formatDateTime(i.added)],
+    ['File date', formatDateTime(i.modified)],
+    ['Tags', i.tags.map((t) => '#' + t).join('  ')],
+    ['On the phone', onPhone],
+    ['Resume at', resume],
+  ];
+  return rows.filter(([, v]) => v !== '');
+}
+
 /** Second line of a media row: "Video · 1080p · 4:32", "Photo · 4032×3024", then its own tags. */
 export function itemDetail(i: Item): string {
   const m = i.media && i.media.w > 0 ? i.media : null; // w == 0: looked at, but unreadable

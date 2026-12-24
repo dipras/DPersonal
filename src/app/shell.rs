@@ -21,6 +21,7 @@ impl App {
         if self.screen == Screen::Gallery {
             self.ui_dialog(ctx);
             self.ui_game_dialog(ctx);
+            self.ui_details(ctx);
             self.ui_settings(ctx);
             self.ui_update(ctx);
             self.poll_update(ctx);
@@ -88,7 +89,7 @@ impl App {
 
     /// Ctrl+F, unless something is open over the page.
     pub(super) fn find_pressed(&self, ctx: &egui::Context) -> bool {
-        let covered = self.dialog.is_some() || self.game_dialog.is_some() || self.settings.is_some() || self.private_prompt.is_some();
+        let covered = self.dialog.is_some() || self.game_dialog.is_some() || self.details.is_some() || self.settings.is_some() || self.private_prompt.is_some();
         !covered && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F))
     }
 

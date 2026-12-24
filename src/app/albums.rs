@@ -361,7 +361,7 @@ impl App {
 
     /// Ctrl+A / Esc / mouse back. Returns true when Esc (or back) was pressed with nothing selected.
     pub(super) fn selection_keys(&mut self, ctx: &egui::Context) -> bool {
-        if ctx.wants_keyboard_input() || self.dialog.is_some() || self.settings.is_some() {
+        if ctx.wants_keyboard_input() || self.dialog.is_some() || self.details.is_some() || self.settings.is_some() {
             return false;
         }
         let (esc, all, back_btn) = ctx.input(|i| {

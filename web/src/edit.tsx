@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, isAuthError, isPrivateLocked, type Album, type Item, type Library } from './api';
-import { albumMeta } from './filters';
+import { albumMeta, itemRows } from './filters';
 import { Confirm, PromptDialog, Sheet, closeModal, openModal, toast, type Ctl } from './modal';
 
 export const fail = (e: unknown) => { if (!isAuthError(e) && !isPrivateLocked(e)) toast((e as Error).message || 'Something went wrong'); };
@@ -139,7 +139,20 @@ export function coverFlow(albumId: string, itemId: string, onDone: Done) {
   api.patchAlbum(albumId, { cover: itemId }).then(() => { toast('Cover updated'); onDone(); }).catch(fail);
 }
 
-/** Long press on a photo or video: Move, Set cover (or Tags), Delete, Select. */
+/** What is known about a photo or video: a label and its value per row. */
+function ItemDetails({ item, onClose }: { item: Item; onClose: () => void }) {
+  return (
+    <Sheet title="Details" onClose={onClose}>
+      <div className="sheet-scroll detail-rows">
+        {itemRows(item).map(([k, v]) => (
+          <div className="detail-row" key={k}><span className="detail-k">{k}</span><span className="detail-v">{v}</span></div>
+        ))}
+      </div>
+    </Sheet>
+  );
+}
+
+/** Long press on a photo or video: Move, Set cover (or Tags), Select, Details, Delete. */
 export function itemMenu(item: Item, albumId: string, o: { done: Done; select?: Done }) {
   openModal((ctl) => (
     <Sheet title={item.name} onClose={ctl.close}>
@@ -149,6 +162,7 @@ export function itemMenu(item: Item, albumId: string, o: { done: Done; select?: 
           ? <button className="row" onClick={() => itemTagsFlow([item], o.done)}>Tags</button>
           : <button className="row" onClick={() => coverFlow(albumId, item.id, o.done)}>Set cover</button>}
         {o.select && <button className="row" onClick={o.select}>Select</button>}
+        <button className="row" onClick={() => ctl.swap((c) => <ItemDetails item={item} onClose={c.close} />)}>Details</button>
         <button className="row danger-text" onClick={() => deleteItemsFlow([item.id], o.done)}>Delete</button>
       </div>
     </Sheet>

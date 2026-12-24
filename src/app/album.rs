@@ -238,7 +238,19 @@ impl App {
             painter.circle_filled(c, 9.0 * sel, ACCENT);
             painter.text(c, Align2::CENTER_CENTER, icon::CHECK, FontId::proportional(12.0), Color32::WHITE.gamma_multiply(sel));
         }
+        self.item_context_menu(&resp, pos);
         resp.clicked().then(|| click_kind(ui, pos, c))
+    }
+
+    /// Right-click on a photo or video (tile or row).
+    fn item_context_menu(&mut self, resp: &egui::Response, pos: usize) {
+        resp.context_menu(|ui| {
+            if ui.button("Details").clicked() {
+                let it = self.items[self.view[pos]].clone();
+                self.open_media_details(&it);
+                ui.close_menu();
+            }
+        });
     }
 
     // ------------------------------------------------------------ list view
@@ -322,6 +334,7 @@ impl App {
         paint_columns(&painter, rect, cols, &fmt_size(size), &fmt_date(date));
 
         let resp = if resp.hovered() { resp.on_hover_text(name) } else { resp };
+        self.item_context_menu(&resp, pos);
         resp.clicked().then(|| click_kind(ui, pos, c))
     }
 }
