@@ -7,6 +7,7 @@ import { closeModal, useLongPress } from './modal';
 import TagBar from './TagBar';
 import Tile from './Tile';
 import Thumb from './Thumb';
+import { SortButton, sortCards, sortItems, useSort } from './sort';
 import { onUploadFinished } from './uploadQueue';
 import Viewer from './Viewer';
 
@@ -47,6 +48,7 @@ export default function Home(p: Props) {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { if (p.active && p.searching) input.current?.focus(); }, [p.active, p.searching]);
 
+  const sort = useSort();
   const filtering = tagFilterActive(filter);
   const hasUnsorted = !!lib && lib.unsorted.count > 0;
 
@@ -63,13 +65,12 @@ export default function Home(p: Props) {
     if (lib.unsorted.count > 0 && matchesAlbum({ name: 'Unsorted', tags: [] }, filter)) {
       list.push({ id: 'unsorted', name: 'Unsorted', cover: lib.unsorted.cover, meta: albumMeta(lib.unsorted.count, lib.unsorted.photos, lib.unsorted.videos), tags: [] });
     }
-    for (const a of lib.albums) {
-      if (matchesAlbum(a, filter)) list.push({ id: a.id, name: a.name, cover: a.cover, meta: albumMeta(a.count, a.photos, a.videos), tags: a.tags });
-    }
+    const albums = sortCards(lib.albums.filter((a) => matchesAlbum(a, filter)), sort);
+    for (const a of albums) list.push({ id: a.id, name: a.name, cover: a.cover, meta: albumMeta(a.count, a.photos, a.videos), tags: a.tags });
     return list;
-  }, [lib, filter]);
+  }, [lib, filter, sort]);
 
-  const media = useMemo(() => (filtering && unsorted ? unsorted.filter((i) => matchesItem(i, filter)) : []), [filtering, unsorted, filter]);
+  const media = useMemo(() => (filtering && unsorted ? sortItems(unsorted.filter((i) => matchesItem(i, filter)), sort) : []), [filtering, unsorted, filter, sort]);
 
   useEffect(() => { if (p.viewerIndex !== null && unsorted && media.length === 0) p.closeViewer(); }, [p.viewerIndex, unsorted, media.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -87,6 +88,8 @@ export default function Home(p: Props) {
           <IconSearch />
           <input ref={input} type="search" placeholder="Search albums and tags" value={filter.q} onChange={(e) => setFilter({ ...filter, q: e.target.value })} />
         </label>}
+        {!p.searching && <span className="spacer" />}
+        {!p.searching && <SortButton />}
       </header>
       {lib && <TagBar totals={lib.tag_counts} sets={sets} loadSets={loadSets} filter={filter} setFilter={setFilter} />}
 

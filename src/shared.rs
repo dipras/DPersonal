@@ -293,9 +293,6 @@ impl Session {
             if name.is_empty() {
                 bail!("Name is empty");
             }
-            if let Some(other) = idx.games.iter().find(|g| g.id != id && g.letter == Some(letter)) {
-                bail!("{letter}: is used by {}", other.name);
-            }
             let g = idx.games.iter_mut().find(|g| g.id == id).ok_or_else(|| anyhow::anyhow!("game not found"))?;
             g.name = name.to_string();
             g.exe = exe.to_string();

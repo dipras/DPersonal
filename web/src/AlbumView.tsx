@@ -6,6 +6,7 @@ import { exitSelection, unwindLayers, useSelectionLayer } from './modal';
 import { emptyFilter, matchesItem, tagCounts, type Filter } from './filters';
 import TagBar from './TagBar';
 import Tile from './Tile';
+import { SortButton, sortItems, useSort } from './sort';
 import { onUploadFinished } from './uploadQueue';
 import Viewer from './Viewer';
 
@@ -50,9 +51,10 @@ export default function AlbumView(p: Props) {
   }, [load]);
   useEffect(() => onUploadFinished(load), [load]);
 
+  const sort = useSort();
   const album = lib?.albums.find((a) => a.id === p.albumId);
   const name = isUnsorted ? 'Unsorted' : album?.name ?? p.name;
-  const list = useMemo(() => (items ?? []).filter((i) => (kind === 'all' || i.kind === kind) && matchesItem(i, filter)), [items, kind, filter]);
+  const list = useMemo(() => sortItems((items ?? []).filter((i) => (kind === 'all' || i.kind === kind) && matchesItem(i, filter)), sort), [items, kind, filter, sort]);
   // Only Unsorted items have their own tags.
   const sets = useMemo(() => (isUnsorted ? (items ?? []).filter((i) => kind === 'all' || i.kind === kind).map((i) => i.tags) : []), [isUnsorted, items, kind]);
   const totals = useMemo(() => tagCounts(sets), [sets]);
@@ -95,6 +97,7 @@ export default function AlbumView(p: Props) {
             <div className="title-name">{name}</div>
             {items && <div className="title-sub">{list.length} item{list.length === 1 ? '' : 's'}</div>}
           </div>
+          <SortButton />
           {!isUnsorted && !p.readOnly && <button className="icon-btn" onClick={menu} aria-label="Album actions" disabled={!album}><IconMore /></button>}
         </header>
       )}

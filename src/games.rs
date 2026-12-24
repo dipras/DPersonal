@@ -207,9 +207,12 @@ fn drive_present(letter: char) -> bool {
     unsafe { GetLogicalDrives() & bit != 0 }
 }
 
-fn free_letter(taken: &[char]) -> Option<char> {
+/// A letter for a game: free in Windows and not mounted by another game. Letters no game has claimed come
+/// first; once those run out, games share them (only two mounted at the same time would clash).
+fn free_letter(mounted: &[char], claimed: &[char]) -> Option<char> {
     let used = unsafe { GetLogicalDrives() };
-    ('G'..='Z').rev().find(|&c| used & (1 << (c as u32 - 'A' as u32)) == 0 && !taken.contains(&c))
+    let free = |c: &char| used & (1 << (*c as u32 - 'A' as u32)) == 0 && !mounted.contains(c);
+    ('G'..='Z').rev().filter(free).find(|c| !claimed.contains(c)).or_else(|| ('G'..='Z').rev().find(free))
 }
 
 pub fn disk_free(path: &Path) -> Option<u64> {
@@ -562,8 +565,8 @@ fn add_inner(st: &Shared, sess: &Arc<Session>, scan: &Scan, id: &str, name: &str
     let others = sess.game_letters(id);
     let letter = {
         let mut m = st.mounts.lock().unwrap();
-        let taken: Vec<char> = m.values().map(|x| x.letter).chain(others).collect();
-        let l = free_letter(&taken).ok_or_else(|| anyhow!("No free drive letter"))?;
+        let mounted: Vec<char> = m.values().map(|x| x.letter).collect();
+        let l = free_letter(&mounted, &others).ok_or_else(|| anyhow!("No free drive letter"))?;
         m.insert(id.to_string(), Mount { letter: l, state: MountState::Mounting });
         l
     };
@@ -709,8 +712,8 @@ fn reserve(st: &Shared, sess: &Session, game: &Game) -> Result<Option<char>> {
                 (l, false)
             }
             None => {
-                let taken: Vec<char> = m.values().map(|x| x.letter).chain(others).collect();
-                (free_letter(&taken).ok_or_else(|| anyhow!("No free drive letter"))?, true)
+                let mounted: Vec<char> = m.values().map(|x| x.letter).collect();
+                (free_letter(&mounted, &others).ok_or_else(|| anyhow!("No free drive letter"))?, true)
             }
         };
         m.insert(game.id.clone(), Mount { letter: l, state: MountState::Mounting });
@@ -724,9 +727,9 @@ fn reserve(st: &Shared, sess: &Session, game: &Game) -> Result<Option<char>> {
 }
 
 /// Letters a game can use (G–Z), with whether Windows already uses each one right now.
-pub fn letter_choices(sess: &Session, id: &str) -> Vec<(char, bool)> {
-    let others = sess.game_letters(id);
-    ('G'..='Z').filter(|c| !others.contains(c)).map(|c| (c, drive_present(c))).collect()
+/// Games may share a letter: it only has to be free while the game is mounted.
+pub fn letter_choices(_sess: &Session, _id: &str) -> Vec<(char, bool)> {
+    ('G'..='Z').map(|c| (c, drive_present(c))).collect()
 }
 
 fn set_state(st: &Shared, id: &str, state: MountState) {

@@ -21,3 +21,4 @@ export const IconMute = () => <svg {...p}><path d="M4 9v6h4l5 4V5L8 9zM17 9.500l
 export const IconFullscreen = () => <svg {...p}><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></svg>;
 export const IconMinus = () => <svg {...p} width={18} height={18} strokeWidth={3}><path d="M5 12h14" /></svg>;
 export const IconTag = () => <svg {...p} width={18} height={18}><path d="M3 4v7l10 10 8-8L11 3H4a1 1 0 0 0-1 1z" /><circle cx="8" cy="8" r="1" /></svg>;
+export const IconSort = () => <svg {...p}><path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4" /></svg>;

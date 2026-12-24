@@ -123,7 +123,7 @@ fn game_letters_are_unique() {
     sess.add_game(game("one", Some('Z'))).unwrap();
     sess.add_game(game("two", None)).unwrap();
     assert_eq!(sess.game_letters("two"), vec!['Z']);
-    assert!(sess.edit_game("two", "two", "a.exe", 'Z', Vec::new()).is_err(), "Z: belongs to another game");
+    sess.edit_game("two", "two", "a.exe", 'Z', Vec::new()).unwrap(); // games may share a letter
     sess.edit_game("two", "Two", "a.exe", 'Y', vec!["rpg".into()]).unwrap();
     sess.set_game_image("two", true, Some(b"jpeg")).unwrap();
     let cover = sess.index.lock().unwrap().games[1].cover.clone().unwrap();
