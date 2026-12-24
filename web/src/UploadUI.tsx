@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { api } from './api';
+import { api, getSpace, type Space } from './api';
 import { IconPlus } from './icons';
 import { closeModal, openModal, PromptDialog, toast } from './modal';
+import { beginPick, endPick } from './picker';
 import * as up from './uploadQueue';
 
 const ACCEPT = 'image/*,video/*,.zip,.rar,.heic,.heif,.mkv,.avi,.wmv,.flv,.3gp,.ts,.m2ts,.mts,.mpg,.mpeg,.ogv';
@@ -10,6 +11,9 @@ const ACCEPT = 'image/*,video/*,.zip,.rar,.heic,.heif,.mkv,.avi,.wmv,.flv,.3gp,.
 export function UploadButton({ album, onAlbumCreated }: { album: string | null; onAlbumCreated: (id: string, name: string) => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [menu, setMenu] = useState(false);
+  // Where the files were meant to go when the picker was opened. The picker covers the page, which may have
+  // moved on (another space, back to home) by the time files are chosen.
+  const target = useRef<{ space: Space; album: string | null } | null>(null);
 
   useEffect(() => {
     if (!menu) return;
@@ -18,10 +22,27 @@ export function UploadButton({ album, onAlbumCreated }: { album: string | null; 
     return () => document.removeEventListener('pointerdown', close);
   }, [menu]);
 
+  // Dismissing the picker fires no "change"; browsers that know about it say "cancel".
+  useEffect(() => {
+    const el = input.current;
+    const cancelled = () => { target.current = null; endPick(); };
+    el?.addEventListener('cancel', cancelled);
+    return () => el?.removeEventListener('cancel', cancelled);
+  }, []);
+
+  const openPicker = () => {
+    target.current = { space: getSpace(), album };
+    beginPick();
+    input.current?.click();
+  };
+
   const onChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = '';
-    if (files.length) up.enqueue(files, album);
+    const t = target.current;
+    target.current = null;
+    endPick();
+    if (files.length) up.enqueue(files, t ? t.album : album, t ? t.space : getSpace());
   };
 
   const newAlbum = () => {
@@ -50,7 +71,7 @@ export function UploadButton({ album, onAlbumCreated }: { album: string | null; 
       <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={onChange} />
       {menu && (
         <div className="fab-menu" role="menu">
-          <button role="menuitem" onClick={() => { setMenu(false); input.current?.click(); }}>
+          <button role="menuitem" onClick={() => { setMenu(false); openPicker(); }}>
             Upload media
             <small>{album ? 'Into this album' : 'Into Unsorted'} · ZIP/RAR/7z become albums</small>
           </button>

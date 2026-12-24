@@ -8,6 +8,7 @@ import { ModalHost, PromptDialog, Sheet, ToastHost, closeModal, layerDepth, open
 import { IconLibrary, IconLock, IconMenu, IconSearch } from './icons';
 import { forgetPositions } from './Video';
 import { UploadButton, UploadPanel } from './UploadUI';
+import { endPick, isPicking } from './picker';
 import { resume as resumeUploads } from './uploadQueue';
 
 type Phase = 'loading' | 'error' | 'novault' | 'login' | 'ready';
@@ -90,10 +91,14 @@ export default function App() {
   };
   enterRef.current = enterSpace;
 
-  // leaving the app while in private: show the library (recent-apps screenshot)
+  // leaving the app while in private: show the library (recent-apps screenshot). Not for the file picker, which
+  // covers the page too: switching then would send the chosen files to the library.
   useEffect(() => {
     if (space !== 'private') return;
-    const vis = () => { if (document.visibilityState === 'hidden') enterRef.current('library'); };
+    const vis = () => {
+      if (document.visibilityState !== 'hidden') endPick();
+      else if (!isPicking()) enterRef.current('library');
+    };
     document.addEventListener('visibilitychange', vis);
     return () => document.removeEventListener('visibilitychange', vis);
   }, [space]);

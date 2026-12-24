@@ -128,11 +128,12 @@ async function run() {
   finishSubs.forEach((f) => f());
 }
 
-export function enqueue(files: File[], album: string | null) {
+/** `space`: where the files go; the one the page is in now unless the caller knows better (a picker took time). */
+export function enqueue(files: File[], album: string | null, space: Space = getSpace()) {
   if (!files.length) return;
   if (!snap.running && !snap.paused) set({ items: [], summary: null });
   const add: UItem[] = files.map((file) => ({
-    key: nextKey++, file, album, space: getSpace(), state: 'queued', sent: 0, progress: 0, imported: 0, duplicates: 0, failed: 0, message: '',
+    key: nextKey++, file, album, space, state: 'queued', sent: 0, progress: 0, imported: 0, duplicates: 0, failed: 0, message: '',
   }));
   set({ items: [...snap.items, ...add], summary: null });
   if (!snap.paused) void run();
