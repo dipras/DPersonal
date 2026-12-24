@@ -61,6 +61,51 @@ impl App {
         }
     }
 
+    /// A folder full of games: each subfolder and each ZIP/RAR/7z in it is one.
+    pub(super) fn pick_games_folder(&mut self) {
+        if !self.veracrypt_ready() {
+            return;
+        }
+        let Some(dir) = rfd::FileDialog::new().set_title("Folder with games").pick_folder() else { return };
+        match games::children(&dir) {
+            Ok(list) if list.is_empty() => self.toast("No game folders or archives in there."),
+            Ok(list) => self.start_bulk_scan(list),
+            Err(e) => self.toast(format!("{e:#}")),
+        }
+    }
+
+    pub(super) fn pick_game_archives(&mut self) {
+        if !self.veracrypt_ready() {
+            return;
+        }
+        let picker = rfd::FileDialog::new().set_title("Game archives").add_filter("ZIP / RAR / 7z", crate::archive::EXTENSIONS);
+        if let Some(files) = picker.pick_files() {
+            self.start_bulk_scan(files);
+        }
+    }
+
+    /// Scan each item as a game in the background; the review dialog fills in as results arrive.
+    pub(super) fn start_bulk_scan(&mut self, items: Vec<PathBuf>) {
+        if self.shared.importing.load(Ordering::SeqCst) {
+            return self.toast("Wait for the current import to finish.");
+        }
+        if items.is_empty() || !self.veracrypt_ready() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (st, expect) = (self.shared.clone(), items.len());
+        std::thread::spawn(move || {
+            games::discover(&items, |found| {
+                let open = tx.send(found).is_ok();
+                st.notify();
+                open
+            });
+        });
+        let delete = self.shared.config.lock().unwrap().delete_after_import;
+        self.game_dialog =
+            Some(GameDialog::Bulk(Bulk { rx: Some(rx), expect, items: Vec::new(), skipped: Vec::new(), tags: Vec::new(), tag_input: String::new(), delete, err: String::new() }));
+    }
+
     pub(super) fn start_game_scan(&mut self, dir: PathBuf) {
         if self.shared.importing.load(Ordering::SeqCst) {
             return self.toast("Wait for the current import to finish.");
@@ -90,6 +135,8 @@ impl App {
         let mut lock = false;
         let mut add = false;
         let mut add_archive = false;
+        let mut add_folder_of_games = false;
+        let mut add_archives = false;
         egui::TopBottomPanel::top("games_bar").frame(bar_frame()).show_separator_line(false).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 self.ui_tabs(ui);
@@ -111,9 +158,18 @@ impl App {
                                 add_archive = true;
                                 ui.close_menu();
                             }
+                            ui.separator();
+                            if ui.button("Many games from a folder…").on_hover_text("Every subfolder and archive in the folder you pick is a game").clicked() {
+                                add_folder_of_games = true;
+                                ui.close_menu();
+                            }
+                            if ui.button("Several ZIP / RAR / 7z…").clicked() {
+                                add_archives = true;
+                                ui.close_menu();
+                            }
                         })
                         .response
-                        .on_hover_text("Or drop a game folder, ZIP, RAR or 7z here");
+                        .on_hover_text("Or drop game folders, ZIP, RAR or 7z files here");
                     });
                     let find = self.find_pressed(ui.ctx());
                     fold_field(ui, "search_games", Ico::Search, "Search (Ctrl+F)", &mut self.game_query, "Search", 220.0, find);
@@ -132,6 +188,12 @@ impl App {
         }
         if add_archive {
             self.pick_game_archive();
+        }
+        if add_folder_of_games {
+            self.pick_games_folder();
+        }
+        if add_archives {
+            self.pick_game_archives();
         }
         self.ui_progress(ctx);
 
@@ -420,10 +482,13 @@ impl App {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        if matches!(self.game_dialog, Some(GameDialog::Bulk(_))) {
+            return self.ui_bulk_dialog(ctx);
+        }
         let all_tags = self.game_tags.clone();
         let Some(dialog) = &mut self.game_dialog else { return };
         let title = match dialog {
-            GameDialog::Scanning(_) | GameDialog::Add { .. } => "Add game",
+            GameDialog::Scanning(_) | GameDialog::Add { .. } | GameDialog::Bulk(_) => "Add game",
             GameDialog::Edit { .. } => "Edit game",
             GameDialog::Delete { .. } => "Delete game",
             GameDialog::NeedVeraCrypt => VERACRYPT_TITLE,
@@ -527,11 +592,12 @@ impl App {
                         ui.label(RichText::new("Its container is deleted, including saves stored in it.").color(MUTED));
                     }
                     GameDialog::NeedVeraCrypt => recheck = veracrypt_guide(ui),
+                    GameDialog::Bulk(_) => {}
                 }
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let ok = match dialog {
-                        GameDialog::Scanning(_) | GameDialog::NeedVeraCrypt => None,
+                        GameDialog::Scanning(_) | GameDialog::NeedVeraCrypt | GameDialog::Bulk(_) => None,
                         GameDialog::Add { .. } if !vc_ok => None,
                         GameDialog::Add { .. } => Some(primary("Add")),
                         GameDialog::Edit { .. } => Some(primary("Save")),
@@ -598,6 +664,183 @@ impl App {
         }
         if close {
             self.game_dialog = None;
+        }
+    }
+
+    /// Review of several games before they are queued: what was found, what was skipped, what to change.
+    fn ui_bulk_dialog(&mut self, ctx: &egui::Context) {
+        let existing: HashSet<String> = self.games.iter().map(|g| g.name.trim().to_lowercase()).collect();
+        let all_tags = self.game_tags.clone();
+        let vault_root = self.shared.vault().root;
+        let vc_ok = self.vc_ok;
+        let Some(GameDialog::Bulk(b)) = &mut self.game_dialog else { return };
+        b.poll(&existing);
+        let (mut close, mut submit) = (false, false);
+        modal(ctx, "game_dialog", 640.0, |ui| {
+            modal_title(ui, "Add games");
+            let scanning = b.rx.is_some();
+            if scanning {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("Scanning… {} of {}", b.items.len() + b.skipped.len(), b.expect));
+                });
+            } else if b.items.is_empty() {
+                ui.label(RichText::new("No games found.").color(MUTED));
+            }
+            if !b.items.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} found", b.items.len())).color(MUTED).small());
+                    if ui.add(link("All")).clicked() {
+                        b.items.iter_mut().for_each(|i| i.pick = true);
+                    }
+                    if ui.add(link("None")).clicked() {
+                        b.items.iter_mut().for_each(|i| i.pick = false);
+                    }
+                });
+                egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for (n, it) in b.items.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut it.pick, "");
+                            ui.add(egui::TextEdit::singleline(&mut it.name).desired_width(200.0).margin(Margin::symmetric(6, 4)));
+                            exe_combo_at(ui, ("bulk_exe", n), &it.scan.exes, &mut it.exe, 200.0);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(fmt_size(it.scan.total)).color(MUTED).small());
+                            });
+                        });
+                        if it.dup {
+                            ui.horizontal(|ui| {
+                                ui.add_space(26.0);
+                                ui.label(RichText::new("A game with this name is already added.").color(WARN).small());
+                            });
+                        }
+                    }
+                });
+            }
+            if !b.skipped.is_empty() {
+                ui.add_space(4.0);
+                ui.collapsing(format!("Skipped ({})", b.skipped.len()), |ui| {
+                    for (name, why) in &b.skipped {
+                        ui.label(RichText::new(format!("{name}: {why}")).color(MUTED).small());
+                    }
+                });
+            }
+            let picked = b.items.iter().filter(|i| i.pick).count();
+            if !b.items.is_empty() {
+                let content: u64 = b.items.iter().filter(|i| i.pick).map(|i| i.scan.total).sum();
+                let need: u64 = b.items.iter().filter(|i| i.pick).map(|i| games::container_size(i.scan.total)).sum();
+                let free = games::disk_free(&vault_root);
+                let mut line = format!("{picked} selected · {}  →  containers {}", fmt_size(content), fmt_size(need));
+                if let Some(f) = free {
+                    line.push_str(&format!(" · {} free", fmt_size(f)));
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(line).color(MUTED).small());
+                if !b.delete && free.is_some_and(|f| f < need) {
+                    ui.label(RichText::new("Not enough free space for all of them. The ones that don't fit fail one by one.").color(WARN).small());
+                }
+
+                field_label(ui, "Tags for all of them");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let mut remove = None;
+                    for t in b.tags.iter() {
+                        if game_chip(ui, &format!("{t}  {}", icon::CLOSE)).on_hover_text("Remove").clicked() {
+                            remove = Some(t.clone());
+                        }
+                    }
+                    if let Some(r) = remove {
+                        b.tags.retain(|t| *t != r);
+                    }
+                    if let Some(t) = tag_input(ui, &all_tags, &b.tags, &mut b.tag_input) {
+                        b.tags.push(t);
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.checkbox(&mut b.delete, "Delete the originals once each game is added");
+                if b.delete && picked > 0 {
+                    ui.label(RichText::new(format!("{picked} folders or archives are deleted after they are copied in. Multi-part RARs are always kept.")).color(WARN).small());
+                }
+                ui.label(RichText::new("Windows asks for admin permission once per game. Covers can be set afterwards.").color(MUTED).small());
+            }
+            if !vc_ok && b.err.is_empty() {
+                ui.label(RichText::new("VeraCrypt is not installed.").color(DANGER));
+            }
+            if !b.err.is_empty() {
+                ui.label(RichText::new(b.err.as_str()).color(DANGER));
+            }
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if picked == 1 { "Add 1 game".to_string() } else { format!("Add {picked} games") };
+                if ui.add_enabled(vc_ok && !scanning && picked > 0, primary(&label)).clicked() {
+                    submit = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            close = true;
+        }
+        if submit {
+            return self.start_bulk_add();
+        }
+        if close {
+            self.game_dialog = None;
+        }
+    }
+
+    /// Queue what is ticked in the review dialog.
+    fn start_bulk_add(&mut self) {
+        let Some(sess) = self.shared.session() else { return };
+        let Some(GameDialog::Bulk(b)) = &mut self.game_dialog else { return };
+        let err = if games::VeraCrypt::find().is_none() {
+            Some("VeraCrypt is not installed.")
+        } else if b.items.iter().any(|i| i.pick && i.name.trim().is_empty()) {
+            Some("A name is empty.")
+        } else if self.shared.importing.swap(true, Ordering::SeqCst) {
+            Some("Another import is running.")
+        } else {
+            None
+        };
+        if let Some(e) = err {
+            b.err = e.into();
+            return;
+        }
+        let Some(GameDialog::Bulk(Bulk { items, tags, delete, .. })) = self.game_dialog.take() else { return };
+        let jobs: Vec<games::Job> = items
+            .into_iter()
+            .filter(|i| i.pick)
+            .map(|i| games::Job { exe: i.scan.exes[i.exe].clone(), name: i.name.trim().to_string(), tags: tags.clone(), scan: i.scan })
+            .collect();
+        *self.shared.progress.lock().unwrap() = Some(importer::Progress { title: format!("Adding {} games", jobs.len()), ..Default::default() });
+        let st = self.shared.clone();
+        std::thread::spawn(move || games::add_many(st, sess, jobs, delete));
+    }
+}
+
+impl Bulk {
+    /// Take in what the scan has found so far. A game whose name is already in `existing` starts unticked.
+    fn poll(&mut self, existing: &HashSet<String>) {
+        let Some(rx) = &self.rx else { return };
+        let mut closed = false;
+        loop {
+            match rx.try_recv() {
+                Ok(Found::Game(scan)) => {
+                    let dup = existing.contains(&scan.name.trim().to_lowercase());
+                    self.items.push(BulkItem { name: scan.name.clone(), exe: 0, pick: !dup, dup, scan });
+                }
+                Ok(Found::Skipped { name, why }) => self.skipped.push((name, why)),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    closed = true;
+                    break;
+                }
+            }
+        }
+        if closed {
+            self.rx = None;
         }
     }
 }
@@ -687,8 +930,14 @@ fn game_menu(ui: &mut egui::Ui, g: &Game, mount: Option<games::Mount>, vc_ok: bo
 }
 
 pub(super) fn exe_combo(ui: &mut egui::Ui, exes: &[String], current: &mut usize) {
-    let text = exes.get(*current).map(|e| truncate(e, 56)).unwrap_or_default();
-    egui::ComboBox::from_id_salt("game_exe").selected_text(text).width(ui.available_width()).show_ui(ui, |ui| {
+    let width = ui.available_width();
+    exe_combo_at(ui, "game_exe", exes, current, width);
+}
+
+/// Same, one of several on the page: `salt` tells them apart.
+fn exe_combo_at(ui: &mut egui::Ui, salt: impl std::hash::Hash, exes: &[String], current: &mut usize, width: f32) {
+    let text = exes.get(*current).map(|e| truncate(e, (width / 7.0) as usize)).unwrap_or_default();
+    egui::ComboBox::from_id_salt(salt).selected_text(text).width(width).show_ui(ui, |ui| {
         for (i, e) in exes.iter().enumerate() {
             ui.selectable_value(current, i, e.as_str());
         }
@@ -703,5 +952,43 @@ pub(super) fn fmt_ago(ts: u64) -> String {
         3600..=86_399 => format!("Played {} h ago", s / 3600),
         86_400..=172_799 => "Played yesterday".into(),
         _ => format!("Played {} days ago", s / 86_400),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn bulk(rx: Receiver<Found>) -> Bulk {
+        Bulk { rx: Some(rx), expect: 3, items: Vec::new(), skipped: Vec::new(), tags: Vec::new(), tag_input: String::new(), delete: false, err: String::new() }
+    }
+
+    #[test]
+    fn bulk_poll_collects_results_and_unticks_duplicates() {
+        let dir = std::env::temp_dir().join(format!("dpv-bulk-{}", crate::crypto::random_id()));
+        for g in ["New Game", "Old Game"] {
+            std::fs::create_dir_all(dir.join(g)).unwrap();
+            std::fs::write(dir.join(g).join("run.exe"), [1u8; 10]).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("Empty")).unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        games::discover(&games::children(&dir).unwrap(), |f| tx.send(f).is_ok());
+        let mut b = bulk(rx);
+        let existing = HashSet::from(["old game".to_string()]);
+
+        // Everything is in, but the sender is still there: keep listening.
+        b.poll(&existing);
+        assert!(b.rx.is_some());
+        assert_eq!(b.skipped.len(), 1);
+        let rows: Vec<(&str, bool, bool)> = b.items.iter().map(|i| (i.name.as_str(), i.pick, i.dup)).collect();
+        assert_eq!(rows, [("New Game", true, false), ("Old Game", false, true)]);
+
+        // Sender gone: the scan is over.
+        drop(tx);
+        b.poll(&existing);
+        assert!(b.rx.is_none());
+        assert_eq!(b.items.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

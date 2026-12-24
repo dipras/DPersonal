@@ -96,9 +96,12 @@ impl App {
         }
         if !dropped.is_empty() && self.viewer.is_none() {
             if games {
-                match dropped.into_iter().find(|p| p.is_dir() || crate::archive::format(p).is_some()) {
-                    Some(p) => self.start_game_scan(p),
-                    None => self.toast("Drop a game folder, ZIP, RAR or 7z."),
+                // One item is a game; several are reviewed together.
+                let mut found: Vec<PathBuf> = dropped.into_iter().filter(|p| p.is_dir() || crate::archive::format(p).is_some()).collect();
+                match found.len() {
+                    0 => self.toast("Drop game folders, ZIP, RAR or 7z files."),
+                    1 => self.start_game_scan(found.remove(0)),
+                    _ => self.start_bulk_scan(found),
                 }
             } else {
                 self.start_import(dropped);
@@ -106,7 +109,7 @@ impl App {
         }
         if self.viewer.is_none() && ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let (title, hint) = if games {
-                ("Drop to add a game".to_string(), "A game folder, ZIP, RAR or 7z".to_string())
+                ("Drop to add games".to_string(), "Game folders, ZIP, RAR or 7z  ·  several at once are reviewed together".to_string())
             } else {
                 ("Drop to import".to_string(), String::new())
             };

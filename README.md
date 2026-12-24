@@ -153,6 +153,8 @@ flowchart LR
 
 Each game gets its own container inside the private vault, with a password derived from the vault key. Creating one asks for admin once. **Open files** mounts it for browsing and **Stop** unmounts it. Locking or closing the app force-unmounts everything, and auto-lock waits while a game drive is mounted. Games may share a drive letter, since it only has to be free while that game is mounted; two games on the same letter can't run at the same time.
 
+To add many at once, use **+ Add → Many games from a folder…** (every subfolder and ZIP/RAR/7z in the folder you pick is a game), **Several ZIP / RAR / 7z…**, or drop several folders or archives on the Games tab. You review what was found (names, main exe, what to skip, tags for all of them) and the games are added one after the other, with an admin prompt for each. A game that fails doesn't stop the rest.
+
 ## Phone access
 
 ```mermaid

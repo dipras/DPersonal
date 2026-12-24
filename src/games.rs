@@ -29,6 +29,8 @@ use crate::shared::{now, Session, Shared};
 
 const MIB: u64 = 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// The error when the UAC prompt is declined; a queue of games stops on it instead of asking again.
+const DECLINED: &str = "Admin permission declined";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MountState {
@@ -183,7 +185,7 @@ fn run_elevated(exe: &Path, params: &str, tick: &mut dyn FnMut()) -> Result<u32>
         info.nShow = SW_HIDE;
         if ShellExecuteExW(&mut info) == 0 {
             if GetLastError() == ERROR_CANCELLED {
-                bail!("Admin permission declined");
+                bail!(DECLINED);
             }
             bail!("can't start VeraCrypt Format (error {})", GetLastError());
         }
@@ -440,6 +442,55 @@ fn scan_archive(path: &Path) -> Result<Scan> {
     Ok(Scan { root: path.to_path_buf(), name, dirs, files, total, exes, archive })
 }
 
+// ------------------------------------------------------------ several games at once
+
+/// One thing scanned for bulk adding: a game, or why it isn't one.
+#[derive(Clone, Debug)]
+pub enum Found {
+    Game(Scan),
+    Skipped { name: String, why: String },
+}
+
+/// What to scan in a folder full of games: each subfolder, and each ZIP/RAR/7z (RAR volumes after the first are read
+/// through part 1). Hidden entries and the drive's own system folders are left out.
+pub fn children(parent: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(parent).with_context(|| format!("can't read {}", parent.display()))? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name.starts_with('$') || name.eq_ignore_ascii_case("System Volume Information") {
+            continue;
+        }
+        let Ok(kind) = e.file_type() else { continue };
+        let path = e.path();
+        if kind.is_dir() || (kind.is_file() && crate::archive::format(&path).is_some()) {
+            out.push(path);
+        }
+    }
+    out.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    Ok(out)
+}
+
+/// Scan each path as one game, one after the other. `each` gets the result as soon as it is ready and says whether to go on.
+pub fn discover(paths: &[PathBuf], mut each: impl FnMut(Found) -> bool) {
+    for p in paths {
+        let found = match scan(p) {
+            Ok(s) => Found::Game(s),
+            Err(e) => Found::Skipped { name: item_name(p), why: format!("{e:#}") },
+        };
+        if !each(found) {
+            break;
+        }
+    }
+}
+
+fn item_name(p: &Path) -> String {
+    if p.is_file() {
+        return crate::archive::album_name(p);
+    }
+    p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string())
+}
+
 /// Exes, most likely main exe first: not an installer/helper, name like the folder, shallow, big.
 fn rank_exes(files: &[(PathBuf, u64)], folder: &str) -> Vec<String> {
     const SKIP: [&str; 12] =
@@ -488,38 +539,32 @@ impl Reporter<'_> {
     }
 }
 
+/// One game to add: what was scanned, the name and main exe to use, and the tags it starts with.
+pub struct Job {
+    pub scan: Scan,
+    pub name: String,
+    pub exe: String,
+    pub tags: Vec<String>,
+}
+
 /// Background job: create the container, copy the game in, unmount, add to the index.
 pub fn add(st: Arc<Shared>, sess: Arc<Session>, scan: Scan, name: String, exe: String, cover: Option<PathBuf>, delete_original: bool) {
-    let mut rep = Reporter { st: &st, p: Progress { title: format!("Adding {name}"), started: Some(Instant::now()), ..Default::default() }, last: Instant::now() };
+    let job = Job { scan, name, exe, tags: Vec::new() };
+    let mut rep = Reporter { st: &st, p: Progress { title: format!("Adding {}", job.name), started: Some(Instant::now()), ..Default::default() }, last: Instant::now() };
     let id = crypto::random_id();
-    let res = add_inner(&st, &sess, &scan, &id, &name, &exe, &mut rep);
+    let res = add_inner(&st, &sess, &job, &id, &mut rep);
     st.mounts.lock().unwrap().remove(&id);
 
     rep.p.finished = true;
     match res {
         Ok(()) => {
-            rep.p.title = format!("{name} added");
+            rep.p.title = format!("{} added", job.name);
             rep.p.imported = 1;
-            // From an archive the icon is taken on the first mount.
-            if !scan.is_archive() {
-                if let Some(png) = exe_icon_png(&scan.root.join(&exe)) {
-                    let _ = sess.set_game_image(&id, false, Some(&png));
-                }
-            }
-            if let Some(path) = cover {
-                if let Err(e) = set_cover_from_file(&sess, &id, &path) {
-                    rep.p.errors.push(format!("Cover: {e:#}"));
-                }
-            }
-            if delete_original && !(scan.is_archive() && crate::archive::is_multipart(&scan.root)) {
-                let r = if scan.is_archive() { fs::remove_file(&scan.root) } else { fs::remove_dir_all(&scan.root) };
-                if let Err(e) = r {
-                    rep.p.errors.push(format!("Couldn't delete the original: {e}"));
-                }
-            }
+            let problems = finish(&sess, &id, &job, cover.as_deref(), delete_original);
+            rep.p.errors.extend(problems);
         }
         Err(e) => {
-            rep.p.title = format!("Adding {name} failed");
+            rep.p.title = format!("Adding {} failed", job.name);
             rep.p.errors.push(format!("{e:#}"));
             let _ = fs::remove_file(sess.vault.object_path(&id));
         }
@@ -529,7 +574,105 @@ pub fn add(st: Arc<Shared>, sess: Arc<Session>, scan: Scan, name: String, exe: S
     st.bump_index();
 }
 
-fn add_inner(st: &Shared, sess: &Arc<Session>, scan: &Scan, id: &str, name: &str, exe: &str, rep: &mut Reporter) -> Result<()> {
+/// Once a game is in: its icon, its cover and the original files. Returns what went wrong; none of it is fatal.
+fn finish(sess: &Session, id: &str, job: &Job, cover: Option<&Path>, delete_original: bool) -> Vec<String> {
+    let scan = &job.scan;
+    let mut problems = Vec::new();
+    // From an archive the icon is taken on the first mount.
+    if !scan.is_archive() {
+        if let Some(png) = exe_icon_png(&scan.root.join(&job.exe)) {
+            let _ = sess.set_game_image(id, false, Some(&png));
+        }
+    }
+    if let Some(path) = cover {
+        if let Err(e) = set_cover_from_file(sess, id, path) {
+            problems.push(format!("Cover: {e:#}"));
+        }
+    }
+    if delete_original && !(scan.is_archive() && crate::archive::is_multipart(&scan.root)) {
+        let r = if scan.is_archive() { fs::remove_file(&scan.root) } else { fs::remove_dir_all(&scan.root) };
+        if let Err(e) = r {
+            problems.push(format!("Couldn't delete the original: {e}"));
+        }
+    }
+    problems
+}
+
+/// Background job for several games, one after the other. A game that fails doesn't stop the rest; declining the admin
+/// prompt, a missing VeraCrypt or a locked vault does. Progress shows the current game, the title where it is in the queue.
+pub fn add_many(st: Arc<Shared>, sess: Arc<Session>, jobs: Vec<Job>, delete_original: bool) {
+    let total = jobs.len();
+    let mut rep = Reporter { st: &st, p: Progress { started: Some(Instant::now()), ..Default::default() }, last: Instant::now() };
+    let mut tried = 0;
+    let mut stop = VeraCrypt::require().err().map(|e| format!("{e:#}"));
+    for job in &jobs {
+        if stop.is_none() && !st.is_current(&sess) {
+            stop = Some("the vault was locked".into());
+        }
+        if stop.is_some() {
+            break;
+        }
+        tried += 1;
+        // A fresh bar for this game; the count and the errors carry over.
+        let (imported, errors) = (rep.p.imported, std::mem::take(&mut rep.p.errors));
+        rep.p = Progress { title: format!("Adding {tried} of {total}: {}", job.name), started: Some(Instant::now()), imported, errors, ..Default::default() };
+        rep.flush();
+
+        let id = crypto::random_id();
+        let res = add_inner(&st, &sess, job, &id, &mut rep);
+        st.mounts.lock().unwrap().remove(&id);
+        match res {
+            Ok(()) => {
+                rep.p.imported += 1;
+                for problem in finish(&sess, &id, job, None, delete_original) {
+                    rep.p.errors.push(format!("{}: {problem}", job.name));
+                }
+                st.bump_index();
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                let _ = fs::remove_file(sess.vault.object_path(&id));
+                rep.p.errors.push(format!("{}: {msg}", job.name));
+                if msg.contains(DECLINED) {
+                    stop = Some("admin permission declined".into());
+                }
+            }
+        }
+    }
+
+    let left = total - tried;
+    if let Some(why) = stop {
+        if left > 0 {
+            rep.p.errors.push(format!("Stopped ({why}): {} not added.", count_games(left)));
+        }
+    }
+    rep.p.finished = true;
+    rep.p.current.clear();
+    rep.p.title = summary_title(rep.p.imported, total);
+    rep.flush();
+    st.importing.store(false, Ordering::SeqCst);
+    st.bump_index();
+}
+
+fn count_games(n: usize) -> String {
+    if n == 1 {
+        "1 game".into()
+    } else {
+        format!("{n} games")
+    }
+}
+
+/// "3 games added" when all went in, else "2 of 3 games added".
+fn summary_title(added: usize, total: usize) -> String {
+    if added == total {
+        format!("{} added", count_games(total))
+    } else {
+        format!("{added} of {} added", count_games(total))
+    }
+}
+
+fn add_inner(st: &Shared, sess: &Arc<Session>, job: &Job, id: &str, rep: &mut Reporter) -> Result<()> {
+    let scan = &job.scan;
     let vc = VeraCrypt::require()?;
     let path = sess.vault.object_path(id);
     if let Some(dir) = path.parent() {
@@ -589,15 +732,15 @@ fn add_inner(st: &Shared, sess: &Arc<Session>, scan: &Scan, id: &str, name: &str
 
     sess.add_game(Game {
         id: id.to_string(),
-        name: name.trim().to_string(),
-        exe: exe.to_string(),
+        name: job.name.trim().to_string(),
+        exe: job.exe.clone(),
         exes: scan.exes.clone(),
         size,
         content: scan.total,
         added: now(),
         last_played: None,
         letter: Some(letter),
-        tags: Vec::new(),
+        tags: job.tags.clone(),
         cover: None,
         icon: None,
     })
@@ -931,6 +1074,70 @@ mod tests {
         }
         assert!(crate::archive::list_all(Path::new("x.txt")).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn children_are_folders_and_first_archive_volumes() {
+        let dir = std::env::temp_dir().join(format!("dpv-gkids-{}", crypto::random_id()));
+        for d in ["Beta Game", "alpha game", ".hidden", "$RECYCLE.BIN", "System Volume Information"] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        for f in ["Gamma.zip", "Delta.part1.rar", "Delta.part2.rar", "notes.txt", "Epsilon.7z"] {
+            fs::write(dir.join(f), b"x").unwrap();
+        }
+        let names: Vec<String> = children(&dir).unwrap().iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(names, ["alpha game", "Beta Game", "Delta.part1.rar", "Epsilon.7z", "Gamma.zip"]);
+        assert!(children(&dir.join("nope")).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn discover_separates_games_from_the_rest() {
+        let dir = std::env::temp_dir().join(format!("dpv-gfind-{}", crypto::random_id()));
+        let (game, empty, docs) = (dir.join("Cool Game"), dir.join("Empty"), dir.join("Docs"));
+        for d in [&game, &empty, &docs] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(game.join("CoolGame.exe"), vec![1u8; 100]).unwrap();
+        fs::write(docs.join("readme.txt"), b"hi").unwrap();
+        let paths = vec![game, empty, docs, dir.join("Missing.txt")];
+
+        let mut got = Vec::new();
+        discover(&paths, |f| {
+            got.push(f);
+            true
+        });
+        assert_eq!(got.len(), 4);
+        match &got[0] {
+            Found::Game(s) => assert_eq!((s.name.as_str(), s.exes.as_slice()), ("Cool Game", &["CoolGame.exe".to_string()][..])),
+            f => panic!("{f:?}"),
+        }
+        match &got[1] {
+            Found::Skipped { name, why } => assert_eq!((name.as_str(), why.as_str()), ("Empty", "The folder is empty")),
+            f => panic!("{f:?}"),
+        }
+        match &got[2] {
+            Found::Skipped { name, why } => assert_eq!((name.as_str(), why.as_str()), ("Docs", "No .exe found in the folder")),
+            f => panic!("{f:?}"),
+        }
+        assert!(matches!(&got[3], Found::Skipped { name, .. } if name == "Missing.txt"));
+
+        // Stops as soon as the receiver is gone.
+        let mut n = 0;
+        discover(&paths, |_| {
+            n += 1;
+            false
+        });
+        assert_eq!(n, 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn queue_summary() {
+        assert_eq!(summary_title(1, 1), "1 game added");
+        assert_eq!(summary_title(3, 3), "3 games added");
+        assert_eq!(summary_title(2, 3), "2 of 3 games added");
+        assert_eq!(summary_title(0, 1), "0 of 1 game added");
     }
 
     #[test]

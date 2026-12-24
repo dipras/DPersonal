@@ -63,6 +63,33 @@ pub fn add(st: Arc<Shared>, _: Arc<Session>, _: Scan, _: String, _: String, _: O
     st.game_msg(UNAVAILABLE);
 }
 
+/// One thing scanned for bulk adding: a game, or why it isn't one.
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub enum Found {
+    Game(Scan),
+    Skipped { name: String, why: String },
+}
+
+#[allow(dead_code)]
+pub struct Job {
+    pub scan: Scan,
+    pub name: String,
+    pub exe: String,
+    pub tags: Vec<String>,
+}
+
+pub fn children(_: &Path) -> Result<Vec<PathBuf>> {
+    bail!(UNAVAILABLE)
+}
+
+pub fn discover(_: &[PathBuf], _: impl FnMut(Found) -> bool) {}
+
+pub fn add_many(st: Arc<Shared>, _: Arc<Session>, _: Vec<Job>, _: bool) {
+    st.importing.store(false, std::sync::atomic::Ordering::SeqCst);
+    st.game_msg(UNAVAILABLE);
+}
+
 pub fn play(st: Arc<Shared>, _: Game) {
     st.game_msg(UNAVAILABLE);
 }

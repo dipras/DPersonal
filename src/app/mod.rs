@@ -18,7 +18,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use zeroize::Zeroize;
 
 use crate::fonts::{self, icon};
-use crate::games::{self, MountState, Scan};
+use crate::games::{self, Found, MountState, Scan};
 use crate::importer;
 use crate::index::{normalize_tag, Album, Game, Item, Kind};
 use crate::loader::{Done, Loader};
@@ -103,6 +103,32 @@ enum GameDialog {
     Delete { id: String, name: String },
     /// How to get it; closes by itself once it is installed.
     NeedVeraCrypt,
+    /// Several games at once: scanned one after the other, reviewed here, then added in a queue.
+    Bulk(Bulk),
+}
+
+struct Bulk {
+    /// Results still arriving while it scans; None once all are in.
+    rx: Option<Receiver<Found>>,
+    /// How many things are being scanned.
+    expect: usize,
+    items: Vec<BulkItem>,
+    /// Name and reason for what is not a game.
+    skipped: Vec<(String, String)>,
+    /// Tags every added game starts with.
+    tags: Vec<String>,
+    tag_input: String,
+    delete: bool,
+    err: String,
+}
+
+struct BulkItem {
+    scan: Scan,
+    name: String,
+    exe: usize,
+    pick: bool,
+    /// A game with this name is already there (unticked to start with).
+    dup: bool,
 }
 
 enum GameAct {
