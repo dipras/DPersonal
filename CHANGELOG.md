@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.0
+
+### Added
+- **Sorting on the phone.** A sort button in the top bar of the home page and of every album: Recently added, First added, Newest, Oldest, Name A–Z / Z–A (names sort naturally, `IMG_2` before `IMG_10`). The choice applies to albums and media and is remembered on the phone. Albums are ordered by their newest media; Unsorted stays first.
+- **Video thumbnails right after import.** Videos used to get a thumbnail only after they were played once. The background pass now makes one for every video without it, a few seconds after the import ends, older videos included.
+- **Video previews.** Each video also gets a filmstrip of 6 frames spread over it. On the desktop, move the pointer across a video tile to scrub through them. On the phone, hold a video tile to play them; the action menu for videos moves to a longer hold. Video tiles on the phone show the duration too.
+
+### Changed
+- **Games can share a drive letter.** Each game kept its own letter for good, so after about 15–20 games adding one failed with "No free drive letter". A letter only has to be free while the game is mounted: letters nobody uses are handed out first, then games share. Two games that share a letter can't run at the same time (the second says to pick another letter in Edit).
+- **The ⋯ menu of a game card opens on click** and stays open until you click elsewhere or pick something; it used to close when the pointer left the button. **Add tag** opens in place in that menu.
+- **Settings → Install as app** is shown greyed out when HTTPS is off, with a note that it needs HTTPS, instead of disappearing.
+
+### Notes
+- API: video items get `strip` (a filmstrip image id for `/api/thumb/{id}`, 6 square frames side by side); see `web/API.md`. `thumb` of a video is no longer null after its first play.
+- Videos that can't be decoded (sound only, broken) get neither a thumbnail nor a filmstrip.
+
 ## 1.6.0
 
 ### Added
