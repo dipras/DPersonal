@@ -41,7 +41,7 @@ pub struct Config {
     pub transcode_ttl_days: u32,
     /// ... and at most this many MB in total; the least recently watched goes first.
     pub transcode_cap_mb: u64,
-    /// Look for a newer release on GitHub a few seconds after start and twice a day.
+    /// Look for a newer release on GitHub right at start and twice a day.
     pub check_updates: bool,
     /// A version the user chose to skip (no reminder for it).
     pub skip_update: String,

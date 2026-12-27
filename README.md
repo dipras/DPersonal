@@ -112,7 +112,7 @@ Videos need libmpv: put `libmpv-2.dll` in `lib\` while developing on Windows (ne
 
 ### Updates
 
-DPersonal checks GitHub for a newer release a few seconds after start and twice a day. When there is one, an **Update 1.x.y** button appears in the top bar with the release notes and **Update now**, **Later** and **Skip this version**.
+DPersonal checks GitHub for a newer release right when it starts and twice a day. When there is one, an **Update 1.x.y** button appears in the top bar with the release notes and **Update now**, **Later** and **Skip this version**.
 
 On Windows, *Update now* downloads `dpersonal-setup.exe`, verifies its SHA-256 against what GitHub publishes (`SHA256SUMS` is the fallback), closes DPersonal, installs over it and reopens it. Your library and settings stay, and nothing is run if the download or checksum fails. This catches a broken download; it is not a code signature, so an update is as trustworthy as this repository's releases. On Linux the button opens the release page. *Settings → Check for updates* turns it off; only the release is requested, nothing about you or your library is sent.
 

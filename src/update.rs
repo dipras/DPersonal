@@ -277,11 +277,10 @@ fn run_installer(path: &Path) -> Result<()> {
 
 // ------------------------------------------------------------ in the background
 
-/// Check a few seconds after start and then twice a day (if the setting is on). Quiet when it fails.
+/// Check right at start and then twice a day (if the setting is on). Quiet when it fails.
 pub fn spawn(st: Arc<Shared>) {
     let _ = std::fs::remove_dir_all(update_dir()); // an installer from the last update
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(20));
         if st.config.lock().unwrap().check_updates {
             check_now(st.clone(), false);
         }

@@ -102,8 +102,10 @@ fn update_window(ctx: &egui::Context, state: &State, release: &Release) -> Act {
         match state {
             State::Downloading { done, total, .. } => {
                 let frac = if *total > 0 { (*done as f32 / *total as f32).clamp(0.0, 1.0) } else { 0.0 };
-                ui.add(egui::ProgressBar::new(frac).show_percentage());
-                ui.label(RichText::new(format!("Downloading {} of {}", fmt_size(*done), fmt_size((*total).max(*done)))).color(MUTED).small());
+                // A thin bar; the percentage goes in the line under it (it wouldn't fit inside).
+                ui.add(egui::ProgressBar::new(frac).desired_height(6.0).corner_radius(3u8));
+                ui.add_space(2.0);
+                ui.label(RichText::new(format!("{:.0}%  ·  Downloading {} of {}", frac * 100.0, fmt_size(*done), fmt_size((*total).max(*done)))).color(MUTED).small());
             }
             State::Installing(_) => {
                 ui.horizontal(|ui| {
