@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.8.0
+
+### Added
+- **Watch offline on the phone.** In the installed web app (*Settings → Install as app*), photos and videos of the **Library** can be kept on the phone and played when the PC can't be reached. The ⋯ menu of an album has **Save whole album for offline**, and the ⋯ menu in the viewer has **Save for offline** for one item. The album dialog says how many items and how much space that is, and checks that the phone has room. Downloads carry on where they stopped.
+- **Videos you watch are kept too.** A video that has played for about 10 seconds is also saved on the phone, up to about 4 GB (not on mobile data or with data saving on); the least recently used go first, and **Keep offline** protects one. **Offline → ⋯ → Keep videos I watch** turns it off.
+- **An Offline screen.** When the PC doesn't answer, the app opens on the saved albums instead of an error, played from the phone with their subtitles and the place where each video was left. **Try again** goes back to the library. With the PC reachable it is under **More → Offline**.
+- **A list view.** A switch next to the sort button shows albums, photos and videos, and games, as rows instead of tiles: a small picture, the name, what it is, and the size and date. Media rows say "Video · 1080p · 4:32" or "Photo · 4032 × 3024". It is on the laptop (albums home, album pages, Games) and on the phone (home and albums), and the choice is remembered.
+- **Details.** On the laptop, **Details** in the right-click menu of a photo or video, in the viewer's ⋯ menu and in a game's menu lists what the app knows: the size to the byte, dimensions, duration, frame rate, codecs, dates, album, tags, subtitles, the file behind it and its SHA-256 (for a game: programs, sizes, container, drive letter and whether it is mounted), with a **Copy** button. On the phone it is in the long-press menu.
+- **Password-protected archives when adding games.** An encrypted ZIP, RAR or 7z asks for its password the same way a media import does, one game at a time or in a bulk add (where the password that opened the last archive is tried first).
+
+### Changed
+- **The seek bar preview is a real picture from the video.** It used to show the nearest frame of the 6-frame filmstrip; it now shows the video at that moment (the nearest keyframe), and the card has the video's own shape: wide for landscape, tall for a phone video held upright. A video that can't be pictured gets just the time.
+- **Updates are checked as soon as DPersonal starts**, not 20 seconds later, and every 12 hours after that. The progress bar in the update window is slimmer, with the percentage in the line under it.
+
+### Fixed
+- **Phone uploads from Private went to the library.** Choosing files in the Private tab put them in the public library and left the page on the Library tab. Uploads now go where they were started: the space and album that were open when **Upload media** was tapped.
+
+### Notes
+- Offline copies are for the Library only; the Private vault is never saved on the phone. They are plain files in the browser's own storage for that address, so clearing the site data, or opening the app at another address, starts empty. Videos that need converting (HEVC, AVI, …) are skipped, the app has to stay open while it downloads, and nothing needs to change on the PC.
+- API: unchanged.
+
 ## 1.7.4
 
 ### Added
