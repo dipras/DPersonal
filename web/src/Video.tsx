@@ -3,12 +3,15 @@ import { api, getSpace, hlsUrl, mediaUrl, subUrl, type Item, type Sub } from './
 import { choose, convertible, needConvert, noConvert, setPref, useQuality, type Pref } from './quality';
 import { IconBack10, IconCheck, IconFullscreen, IconFwd10, IconMute, IconPause, IconPlay, IconVolume, Spinner } from './icons';
 import { openModal, Sheet, toast } from './modal';
+import * as offline from './offline';
 
 /** Where each video was left, until the page is closed. The owner's are also kept on the laptop. */
 const positions = new Map<string, number>();
 export const forgetPositions = () => positions.clear();
 const RETRIES = 3;
 const SAVE_EVERY = 15_000;
+/** A video playing this long is also kept on the phone (see offline.ts). */
+const KEEP_AFTER = 10_000;
 /** Subtitles were turned off: keep them off for the next video too. */
 let subsOff = false;
 
@@ -24,11 +27,13 @@ export const seekBy = (v: HTMLVideoElement, d: number) => {
 };
 
 /** The picture only; the controls are drawn by the viewer. Reconnects at the same position after a dropped connection. */
-export function VideoSlide({ item, subs, sub, onVideo, onError }: {
-  item: Item; subs: Sub[]; sub: string | null; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
+export function VideoSlide({ item, albumId, localSrc, subs, sub, onVideo, onError }: {
+  item: Item; albumId: string; /** where the copy on this phone is, if it is played from there */ localSrc?: string;
+  subs: Sub[]; sub: string | null; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
 }) {
   const box = useRef<HTMLVideoElement | null>(null);
-  const q = useQuality(item).active;
+  const wanted = useQuality(item).active;
+  const q = item.local ? null : wanted; // a saved copy is the file as it is
   const [format, setFormat] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -42,9 +47,10 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
   const last = useRef({ pos: 0, dur: 0, saved: 0, sent: 0, space: getSpace() });
   const save = useCallback(() => {
     const l = last.current;
-    if (item.resume === undefined || !l.dur || l.sent === l.pos) return;
+    if ((item.resume === undefined && !item.local) || !l.dur || l.sent === l.pos) return;
     l.saved = Date.now(); l.sent = l.pos;
-    api.savePosition(l.space, item.id, l.pos, l.dur);
+    if (item.local) offline.savePos(item.id, l.pos, l.dur); // kept on the phone; no PC to tell
+    else api.savePosition(l.space, item.id, l.pos, l.dur);
   }, [item]);
   useEffect(() => {
     const hidden = () => { if (document.visibilityState === 'hidden') save(); };
@@ -73,7 +79,7 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
   const retry = () => { setFailed(false); setWaiting(false); setAttempt((a) => a + 1); };
   // Before the first picture: the original won't play here → converted; the converted won't → the original.
   const fallback = (code: number) => {
-    if (played.current) return false;
+    if (played.current || item.local) return false;
     if (q !== null) { noConvert(item.id); toast("Couldn't convert this video, playing the original."); return true; }
     if (code >= 3 && convertible(item) && needConvert(item.id)) { toast('This phone can\'t play it as it is, converting it.'); return true; }
     return false;
@@ -87,6 +93,20 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
     if (q === null || !v) return;
     return attachHls(v, hlsUrl(item.id, q), hlsFailed);
   }, [q, attempt, item.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Watched for a while from the PC: keep a copy on the phone too (Library only; not for a converted video, and the
+  // saving is quiet on a costly connection or when the phone is short of room).
+  useEffect(() => {
+    const v = box.current;
+    if (!v || item.local || q !== null || getSpace() !== 'library') return;
+    let t: number | undefined;
+    const stop = () => window.clearTimeout(t);
+    const start = () => { stop(); t = window.setTimeout(() => { void offline.autoSave(item, albumId); }, KEEP_AFTER); };
+    v.addEventListener('playing', start);
+    v.addEventListener('pause', stop);
+    v.addEventListener('emptied', stop);
+    if (!v.paused && v.readyState >= 3) start();
+    return () => { stop(); v.removeEventListener('playing', start); v.removeEventListener('pause', stop); v.removeEventListener('emptied', stop); };
+  }, [item, albumId, q, attempt]);
   const error = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     if (fallback(e.currentTarget.error?.code ?? 0)) return;
     setFormat(item.mime === 'video/x-matroska' && !played.current && (e.currentTarget.error?.code ?? 0) >= 3);
@@ -97,10 +117,10 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
     } else { setWaiting(false); setFailed(true); onError(); }
   };
 
-  if (failed) return <LoadFailed text={format ? "This browser can't play this video. Open it on the laptop." : undefined} onRetry={() => { errors.current = 0; retry(); }} />;
+  if (failed) return <LoadFailed text={format ? "This browser can't play this video. Open it on the laptop." : item.local ? "This phone can't play this saved video." : undefined} onRetry={() => { errors.current = 0; retry(); }} />;
   return (
     <>
-      <video key={attempt + ':' + (q ?? 0)} ref={attach} className="media" playsInline autoPlay src={q === null ? mediaUrl(item.id) : undefined}
+      <video key={attempt + ':' + (q ?? 0)} ref={attach} className="media" playsInline autoPlay src={q === null ? localSrc ?? mediaUrl(item.id) : undefined}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           const at = (item.resume !== undefined && !played.current ? item.resume : positions.get(item.id)) ?? 0;
@@ -110,9 +130,9 @@ export function VideoSlide({ item, subs, sub, onVideo, onError }: {
         onPlaying={() => { played.current = true; errors.current = 0; }}
         onTimeUpdate={(e) => moved(e.currentTarget)}
         onPause={save}
-        onEnded={() => { save(); positions.delete(item.id); if (item.resume !== undefined) item.resume = null; }}
+        onEnded={() => { save(); positions.delete(item.id); if (item.local) offline.savePos(item.id, 0, 0); if (item.resume !== undefined) item.resume = item.local ? 0 : null; }}
         onError={error}>
-        {chosen && <track key={chosen.id} kind="subtitles" label={chosen.label} srcLang={chosen.lang || undefined} src={subUrl(item.id, chosen.id)} />}
+        {chosen && <track key={chosen.id} kind="subtitles" label={chosen.label} srcLang={chosen.lang || undefined} src={chosen.url ?? subUrl(item.id, chosen.id)} />}
       </video>
       {chosen && <div className="cues" ref={cues} />}
       {waiting && <div className="reconnect">Reconnecting…</div>}
@@ -175,6 +195,10 @@ export function useSubs(item: Item | null) {
   useEffect(() => {
     if (!id) return;
     let live = true;
+    if (item?.local) { // a saved copy: its subtitles are on the phone too
+      void offline.localSubs(id).then((subs) => { if (live) setState({ item: id, subs, sub: subsOff ? null : subs.find((s) => s.file)?.id ?? null }); });
+      return () => { live = false; };
+    }
     api.subs(id).then(({ subs, silent }) => {
       if (!live) return;
       setState({ item: id, subs, sub: subsOff ? null : subs.find((s) => s.file)?.id ?? null });
@@ -285,7 +309,7 @@ export function VideoControls({ item, v, subs, visible, setVisible, onFullscreen
           {subs.subs.length > 0 && (
             <button className={'icon-btn cc' + (subs.sub !== null ? ' on' : '')} onClick={() => subsMenu(subs)} aria-label="Subtitles">{subLoading ? <Spinner /> : 'CC'}</button>
           )}
-          {quality.can && (quality.sizes.length > 0 || quality.active !== null) && (
+          {quality.can && !item.local && (quality.sizes.length > 0 || quality.active !== null) && (
             <button className={'icon-btn q' + (quality.active !== null ? ' on' : '')} onClick={() => qualityMenu(item)} aria-label="Quality">
               {quality.active !== null ? quality.active + 'p' : item.media?.label ?? 'HD'}
             </button>

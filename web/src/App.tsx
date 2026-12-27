@@ -10,10 +10,18 @@ import { forgetPositions } from './Video';
 import { UploadButton, UploadPanel } from './UploadUI';
 import { endPick, isPicking } from './picker';
 import { resume as resumeUploads } from './uploadQueue';
+import * as offline from './offline';
+import OfflineView from './OfflineView';
+import { OfflineMoreRow, OfflinePanel } from './OfflineUI';
 
-type Phase = 'loading' | 'error' | 'novault' | 'login' | 'ready';
+/** 'offline': the PC can't be reached but copies are saved on this phone, so those are shown. */
+type Phase = 'loading' | 'error' | 'novault' | 'login' | 'ready' | 'offline';
 interface Nav { album: string | null; viewer: number | null; name?: string }
 const HOME: Nav = { album: null, viewer: null };
+/** The saved copies, as a screen of their own in the album slot. */
+const OFFLINE = '@offline';
+/** How long the start screen waits for the PC before showing what is saved on the phone. */
+const REACH_MS = 4000;
 const TAPS = 5, TAP_WINDOW = 3000;
 
 export default function App() {
@@ -33,11 +41,11 @@ export default function App() {
 
   const checkStatus = useCallback(async () => {
     try {
-      const s = await api.status();
+      const s = await api.status(REACH_MS);
       setPriv(s.authed && s.private);
       if (!(s.authed && s.private) && getSpace() === 'private') enterRef.current('library');
       setPhase(!s.library ? 'novault' : !s.authed ? 'login' : 'ready');
-    } catch { setPhase('error'); }
+    } catch { setPhase((await offline.hasAny()) ? 'offline' : 'error'); }
   }, []);
 
   /** After a media error: maybe we were logged out. If the laptop can't be reached, stay and let the viewer retry. */
@@ -67,7 +75,12 @@ export default function App() {
     return () => { window.removeEventListener('popstate', pop); setAuthErrorHandler(null); setPrivateLockedHandler(null); };
   }, [checkStatus]);
 
-  useEffect(() => { if (phase === 'ready') resumeUploads(); }, [phase]);
+  useEffect(() => {
+    if (phase === 'ready') resumeUploads();
+    offline.setReachable(phase === 'ready'); // saving for offline only runs while the PC answers
+  }, [phase]);
+
+  const registerNames = (lib: Library) => { for (const a of lib.albums) names.current.set(a.id, a.name); offline.rememberNames(lib); };
 
   // restore home scroll when coming back
   useEffect(() => {
@@ -142,9 +155,15 @@ export default function App() {
     if (nav.album !== null) back(); else window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   const openSearch = () => { if (nav.album !== null) back(); setSearching(true); };
+  /** Closing the sheet takes a history step; the screen is pushed once that has happened (as for a new album). */
+  const openOffline = () => {
+    window.addEventListener('popstate', () => setTimeout(() => openAlbum(OFFLINE), 0), { once: true });
+    closeModal();
+  };
   const openMore = () => openModal((c) => (
     <Sheet title="More" onClose={c.close}>
       <div className="sheet-scroll">
+        {space === 'library' && <OfflineMoreRow open={openOffline} />}
         {priv && <button className="row" onClick={() => { void lockPrivate(); }}>Lock private</button>}
         <button className="row danger-text" onClick={() => { closeModal(); void logout(); }}>Log out</button>
       </div>
@@ -163,10 +182,20 @@ export default function App() {
   if (phase === 'error') return <ErrorScreen onRetry={() => { setPhase('loading'); checkStatus(); }} />;
   if (phase === 'novault') return <NoLibraryScreen onRetry={() => { setPhase('loading'); checkStatus(); }} />;
   if (phase === 'login') return <LoginScreen onLoggedIn={() => { setPhase('loading'); checkStatus(); }} />;
+  if (phase === 'offline') {
+    return (
+      <>
+        <OfflineView standalone viewerIndex={nav.viewer} openViewer={openViewer} closeViewer={back} back={back}
+          retry={() => { setPhase('loading'); void checkStatus(); }} />
+        <ModalHost />
+        <ToastHost />
+      </>
+    );
+  }
 
   const albumName = nav.album === 'unsorted' ? 'Unsorted' : (nav.album && names.current.get(nav.album)) || 'Album';
 
-  const dest: string | null = nav.album === null || nav.album === 'unsorted' ? null : nav.album;
+  const dest: string | null = nav.album === null || nav.album === 'unsorted' || nav.album === OFFLINE ? null : nav.album;
 
   return (
     <>
@@ -185,10 +214,13 @@ export default function App() {
           space={space}
           onTitleTap={titleTap}
           onMediaError={recheck}
-          registerNames={(lib: Library) => { for (const a of lib.albums) names.current.set(a.id, a.name); }}
+          registerNames={registerNames}
         />
       </div>
-      {nav.album !== null && (
+      {nav.album === OFFLINE && (
+        <OfflineView viewerIndex={nav.viewer} openViewer={openViewer} closeViewer={back} back={back} />
+      )}
+      {nav.album !== null && nav.album !== OFFLINE && (
         <AlbumView
           albumId={nav.album}
           name={albumName}
@@ -198,7 +230,7 @@ export default function App() {
           openViewer={openViewer}
           closeViewer={back}
           onMediaError={recheck}
-          registerNames={(lib: Library) => { for (const a of lib.albums) names.current.set(a.id, a.name); }}
+          registerNames={registerNames}
         />
       )}
       </Fragment>
@@ -212,6 +244,7 @@ export default function App() {
         </nav>
       )}
       <UploadPanel />
+      <OfflinePanel />
       <ModalHost />
       <ToastHost />
     </>

@@ -11,12 +11,15 @@ export interface Item {
   /** false: the phone can't play the file as it is, only converted (see /api/hls). Missing = true. */
   direct?: boolean;
   resume?: number | null;
+  /** A copy kept on this phone (see offline.ts): played from there, not from the PC. */
+  local?: boolean;
   /** Videos: id of the filmstrip (6 frames side by side, see /api/thumb). */
   strip?: string | null;
   /** Size and codecs; missing until the laptop has looked at the file. */
   media?: { w: number; h: number; dur: number; vcodec: string; acodec: string; label: string } | null;
 }
-export interface Sub { id: string; label: string; lang: string; file: boolean }
+/** `url`: where the subtitle is when it is not on the PC (a saved copy). */
+export interface Sub { id: string; label: string; lang: string; file: boolean; url?: string }
 /** `silent`: the audio format, when browsers can't play it. */
 export interface Subs { subs: Sub[]; silent: string | null }
 export interface Status { authed: boolean; private: boolean; library: boolean }
@@ -87,8 +90,12 @@ export interface UploadStatus {
   imported: number; duplicates: number; errors: string[]; message: string;
 }
 
+/** A signal that aborts after `ms`: an unreachable PC can otherwise keep a request waiting for minutes. */
+const after = (ms: number) => { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };
+
 export const api = {
-  status: () => request<Status>('/api/status'),
+  /** `timeout`: give up after this many ms (the start screen: no PC means the offline copies). */
+  status: (timeout?: number) => request<Status>('/api/status', timeout ? { signal: after(timeout) } : undefined),
   /** Someone is watching: hold off the laptop's auto-lock. */
   keepAlive: () => request<Status>('/api/status?active=1'),
   login: (password: string) => post<{ ok: true }>('/api/login', { password }),

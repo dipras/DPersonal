@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { api, isAuthError, isPrivateLocked, type Album, type Item, type Library } from './api';
 import { albumMeta, itemRows } from './filters';
 import { Confirm, PromptDialog, Sheet, closeModal, openModal, toast, type Ctl } from './modal';
+import * as offline from './offline';
+import { AlbumOfflineRows, ItemOfflineRows } from './OfflineUI';
 
 export const fail = (e: unknown) => { if (!isAuthError(e) && !isPrivateLocked(e)) toast((e as Error).message || 'Something went wrong'); };
 
@@ -152,22 +154,30 @@ function ItemDetails({ item, onClose }: { item: Item; onClose: () => void }) {
   );
 }
 
-/** Long press on a photo or video: Move, Set cover (or Tags), Select, Details, Delete. */
-export function itemMenu(item: Item, albumId: string, o: { done: Done; select?: Done }) {
+/**
+ * The menu of a photo or video (the dots in the viewer, or a long press). Library items can be saved for offline,
+ * and so can their whole album; the owner also gets Move, Set cover (or Tags), Select and Delete. Everyone gets
+ * Details. `readOnly`: without the owner's rows.
+ */
+export function itemMenu(item: Item, albumId: string, o: { done: Done; select?: Done; readOnly?: boolean }) {
   openModal((ctl) => (
     <Sheet title={item.name} onClose={ctl.close}>
       <div className="sheet-scroll">
-        <button className="row" onClick={() => moveFlow([item.id], albumId, o.done)}>Move</button>
-        {albumId === 'unsorted'
+        <ItemOfflineRows item={item} albumId={albumId} ctl={ctl} />
+        <AlbumOfflineRows albumId={albumId} name={albumNameOf(albumId)} ctl={ctl} />
+        {!o.readOnly && <button className="row" onClick={() => moveFlow([item.id], albumId, o.done)}>Move</button>}
+        {!o.readOnly && (albumId === 'unsorted'
           ? <button className="row" onClick={() => itemTagsFlow([item], o.done)}>Tags</button>
-          : <button className="row" onClick={() => coverFlow(albumId, item.id, o.done)}>Set cover</button>}
-        {o.select && <button className="row" onClick={o.select}>Select</button>}
+          : <button className="row" onClick={() => coverFlow(albumId, item.id, o.done)}>Set cover</button>)}
+        {!o.readOnly && o.select && <button className="row" onClick={o.select}>Select</button>}
         <button className="row" onClick={() => ctl.swap((c) => <ItemDetails item={item} onClose={c.close} />)}>Details</button>
-        <button className="row danger-text" onClick={() => deleteItemsFlow([item.id], o.done)}>Delete</button>
+        {!o.readOnly && <button className="row danger-text" onClick={() => deleteItemsFlow([item.id], o.done)}>Delete</button>}
       </div>
     </Sheet>
   ));
 }
+
+const albumNameOf = (id: string) => (id === 'unsorted' ? 'Unsorted' : offline.albumName(id));
 
 export function albumTagsFlow(album: { id: string; tags: string[] }, allTags: string[], onChanged: Done) {
   editTags('Album tags', album.tags, allTags, async (tags) => {
@@ -175,29 +185,34 @@ export function albumTagsFlow(album: { id: string; tags: string[] }, allTags: st
   });
 }
 
-/** Action sheet for an album: Rename, Edit tags, Delete. */
-export function albumMenu(album: { id: string; name: string; tags: string[] }, allTags: string[], o: { changed: Done; deleted: Done }) {
+/** Action sheet for an album: Save for offline, and for the owner Rename, Edit tags, Delete (`readOnly`: only the first). */
+export function albumMenu(album: { id: string; name: string; tags: string[] }, allTags: string[], o: { changed: Done; deleted: Done; readOnly?: boolean }) {
   openModal((ctl) => (
     <Sheet title={album.name} onClose={ctl.close}>
       <div className="sheet-scroll">
-        <button className="row" onClick={() => ctl.swap((c) => (
-          <PromptDialog title="Rename album" initial={album.name} label="Rename" onClose={c.close}
-            onSubmit={async (name) => {
-              if (name === album.name) { c.close(); return; }
-              try { await api.patchAlbum(album.id, { name }); closeModal(); o.changed(); } catch (e) { fail(e); }
-            }} />
-        ))}>Rename</button>
-        <button className="row" onClick={() => ctl.swap((c) => (
-          <TagEditor ctl={c} title="Album tags" initial={album.tags} suggestions={allTags}
-            onSave={async (tags) => {
-              try { await api.patchAlbum(album.id, { tags }); closeModal(); o.changed(); } catch (e) { fail(e); }
-            }} />
-        ))}>Edit tags</button>
-        <button className="row danger-text" onClick={() => ctl.swap((c) => (
-          <Confirm title="Delete album" danger label="Delete" onClose={c.close}
-            text={`Delete "${album.name}"? Its media moves to Unsorted.`}
-            onYes={async () => { try { await api.deleteAlbum(album.id); o.deleted(); } catch (e) { fail(e); } }} />
-        ))}>Delete album</button>
+        <AlbumOfflineRows albumId={album.id} name={album.name} ctl={ctl} />
+        {!o.readOnly && (
+          <>
+            <button className="row" onClick={() => ctl.swap((c) => (
+              <PromptDialog title="Rename album" initial={album.name} label="Rename" onClose={c.close}
+                onSubmit={async (name) => {
+                  if (name === album.name) { c.close(); return; }
+                  try { await api.patchAlbum(album.id, { name }); closeModal(); o.changed(); } catch (e) { fail(e); }
+                }} />
+            ))}>Rename</button>
+            <button className="row" onClick={() => ctl.swap((c) => (
+              <TagEditor ctl={c} title="Album tags" initial={album.tags} suggestions={allTags}
+                onSave={async (tags) => {
+                  try { await api.patchAlbum(album.id, { tags }); closeModal(); o.changed(); } catch (e) { fail(e); }
+                }} />
+            ))}>Edit tags</button>
+            <button className="row danger-text" onClick={() => ctl.swap((c) => (
+              <Confirm title="Delete album" danger label="Delete" onClose={c.close}
+                text={`Delete "${album.name}"? Its media moves to Unsorted.`}
+                onYes={async () => { try { await api.deleteAlbum(album.id); o.deleted(); } catch (e) { fail(e); } }} />
+            ))}>Delete album</button>
+          </>
+        )}
       </div>
     </Sheet>
   ));

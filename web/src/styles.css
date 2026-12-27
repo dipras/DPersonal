@@ -268,3 +268,13 @@ body.selecting .upanel { bottom: calc(68px + var(--sab)); width: min(420px, calc
 .detail-row:last-child { border-bottom: 0; }
 .detail-k { flex: 0 0 104px; color: var(--muted); }
 .detail-v { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-line; user-select: text; -webkit-user-select: text; }
+
+/* offline copies */
+.tile.pending .thumb { opacity: .45; }
+.tile-state { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 600; text-shadow: 0 1px 3px rgba(0,0,0,.85); }
+.ohead { display: flex; align-items: center; }
+.ohead .section { flex: 1; min-width: 0; margin-right: 0; }
+.ohead .icon-btn { margin: 16px 6px 0 0; color: var(--muted); }
+.opanel .uhead-main { display: flex; align-items: center; }
+.upanel ~ .opanel { bottom: calc(124px + var(--sab)); }
+.sheet-note { padding: 10px 8px; font-size: 13px; color: var(--muted); }

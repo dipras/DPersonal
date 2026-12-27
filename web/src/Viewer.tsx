@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { mediaUrl, thumbUrl, type Item } from './api';
 import { formatSize, mediaInfo } from './filters';
-import { IconBack, IconChevron, IconFullscreen } from './icons';
+import { IconBack, IconChevron, IconFullscreen, IconMore } from './icons';
 import { itemMenu } from './edit';
 import { closeModal } from './modal';
+import { useLocalThumb, useLocalUrl } from './offline';
 import { LoadFailed, VideoControls, VideoSlide, seekBy, togglePlay, useSubs, type SubState } from './Video';
 
 interface Props {
@@ -268,6 +269,8 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
     navigator.vibrate?.(15);
     itemMenu(item, albumId, { done, select: onSelect && (() => onSelect(item.id)) });
   };
+  /** The dots: the same menu, also for people who can't edit (they get Save for offline and Details). */
+  const more = () => itemMenu(item, albumId, { done, select: onSelect && !readOnly ? () => onSelect(item.id) : undefined, readOnly });
   const shown = [index - 1, index, index + 1].filter((i) => items[i]);
 
   return (
@@ -277,7 +280,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
           {shown.map((i) => (
             <div key={items[i].id} className="slide" style={{ transform: `translateX(calc(${i - index} * (100% + ${GAP}px)))` }} aria-hidden={i !== index}>
               <div className="zoom" ref={i === index ? zoomEl : undefined}>
-                <Slide item={items[i]} current={i === index} subs={subs} onVideo={setVideo} onError={onMediaError} />
+                <Slide item={items[i]} albumId={albumId} current={i === index} subs={subs} onVideo={setVideo} onError={onMediaError} />
               </div>
             </div>
           ))}
@@ -293,6 +296,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
           <div className="title-sub">{index + 1} / {items.length}{item.media ? ' · ' + mediaInfo(item.media) : ''}</div>
         </div>
         {item.kind === 'image' && <button className="icon-btn" onClick={fullPhoto} aria-label="Fullscreen"><IconFullscreen /></button>}
+        <button className="icon-btn" onClick={more} aria-label="More"><IconMore /></button>
       </div>
       {index > 0 && <button className={'navbtn l fade' + (bar ? '' : ' hidden')} onClick={() => go(-1)} aria-label="Previous"><IconChevron dir="l" /></button>}
       {index < items.length - 1 && <button className={'navbtn r fade' + (bar ? '' : ' hidden')} onClick={() => go(1)} aria-label="Next"><IconChevron dir="r" /></button>}
@@ -306,14 +310,18 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
   );
 }
 
-function Slide({ item, current, subs, onVideo, onError }: {
-  item: Item; current: boolean; subs: SubState; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
+function Slide({ item, albumId, current, subs, onVideo, onError }: {
+  item: Item; albumId: string; current: boolean; subs: SubState; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  // A copy kept on this phone is played from there. (A photo's neighbours are read ahead; a video's only when it is the one on screen.)
+  const local = useLocalUrl(item, item.kind === 'image' || current);
+  const localThumb = useLocalThumb(item.local ? item.thumb : null);
+  const thumb = item.local ? localThumb : item.thumb ? thumbUrl(item.thumb) : null;
   return (
     <>
-      {item.thumb && !loaded && <img className="media" src={thumbUrl(item.thumb)} alt="" draggable={false} />}
+      {thumb && !loaded && <img className="media" src={thumb} alt="" draggable={false} />}
       {!item.playable ? (
         <div className="np-box dim">
           <div className="np-name">{item.name}</div>
@@ -321,9 +329,9 @@ function Slide({ item, current, subs, onVideo, onError }: {
           <div>Can't open on phone</div>
         </div>
       ) : item.kind === 'video' ? (
-        current && <VideoSlide item={item} subs={subs.subs} sub={subs.sub} onVideo={onVideo} onError={onError} />
-      ) : failed ? <LoadFailed onRetry={() => setFailed(false)} /> : (
-        <img className={'media full' + (loaded ? ' in' : '')} src={mediaUrl(item.id)} alt={item.name} draggable={false} decoding="async"
+        current && (!item.local || local) && <VideoSlide item={item} albumId={albumId} localSrc={local ?? undefined} subs={subs.subs} sub={subs.sub} onVideo={onVideo} onError={onError} />
+      ) : failed ? <LoadFailed onRetry={() => setFailed(false)} /> : (!item.local || local) && (
+        <img className={'media full' + (loaded ? ' in' : '')} src={item.local ? local! : mediaUrl(item.id)} alt={item.name} draggable={false} decoding="async"
           onLoad={() => setLoaded(true)} onError={() => { setFailed(true); if (current) onError(); }} />
       )}
     </>

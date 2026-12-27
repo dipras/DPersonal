@@ -30,7 +30,7 @@ DPersonal is a desktop media library with a gallery and a video player, written 
 | | |
 |---|---|
 | 🔒 **A hidden private vault** | Everything in it is encrypted (AES-256-GCM). It stays invisible until you unlock it, and videos play straight from the encrypted file without ever being decrypted to disk. |
-| 📱 **Your phone is the second screen** | Turn on phone access and scan a QR code. Browse, stream, upload and organise from any phone browser, or install it as an app. Share just the library with friends, never the vault. |
+| 📱 **Your phone is the second screen** | Turn on phone access and scan a QR code. Browse, stream, upload and organise from any phone browser, or install it as an app and keep albums on the phone to watch offline. Share just the library with friends, never the vault. |
 
 It also keeps **games** in encrypted containers (Windows), remembers where you left each video, and converts videos on demand so they play on a slow connection.
 
@@ -184,6 +184,20 @@ Changing the network password logs every phone out. Wrong network-password tries
 Optional, and it needs **HTTPS** (the switch is greyed out without it). Turn on *Settings → Install as app*. The PC creates its own certificate authority (it never leaves the PC and is created only when you switch this on). On the phone: scan the first QR code, install the downloaded certificate as a CA certificate (Settings shows the steps and the fingerprint to compare), then open the second QR code's address (`https://<pc-name>.local:8443`) and choose *Install app*.
 
 Phones that skip this keep using the browser. The server certificate follows the PC name and LAN IP by itself, and the phone's copy of the CA stays valid. If `.local` doesn't resolve, the same page works by the PC's IP. Switching it off, or switching HTTPS off, returns to the self-signed certificate. The service worker only stores the page and its scripts, never library content.
+
+</details>
+
+<details>
+<summary><b>Watching offline (installed app, Library only)</b></summary>
+
+With the app installed (above), a phone can keep photos and videos of the **Library** for when the PC can't be reached. The **Private** vault is never saved: nothing from it is stored on the phone.
+
+- **Save a whole album.** Open an album, tap **⋯** and choose **Save whole album for offline**. It says how many items that is and how much space it takes, and checks that the phone has room.
+- **Save one item.** In the viewer, **⋯** has **Save for offline** (and **Remove from offline**) for that photo or video.
+- **Videos you watch are kept too.** A video that has played for about 10 seconds is also saved on the phone, up to about 4 GB in all (not when the phone reports mobile data or data saving). The oldest of these go first. **Keep offline** protects one; **Offline → ⋯ → Keep videos I watch** turns this off.
+- **Open it away from home.** With the PC out of reach the app opens on **Offline**: the saved albums, played from the phone, with their subtitles and where you left each video. **Try again** goes back to the library once the PC answers. While online it is under **More → Offline**.
+
+Only files a phone can play as they are are saved; a video that has to be converted (HEVC, AVI, …) is skipped, and the album dialog says how many. The copies live in the browser's own storage for this address: clearing the site data, or opening the app at another address (a different IP), starts empty. The app has to stay open while it downloads; it picks up where it stopped. The PC does nothing extra for this.
 
 </details>
 

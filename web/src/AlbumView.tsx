@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, isAuthError, type Item, type Library } from './api';
+import { api, getSpace, isAuthError, type Item, type Library } from './api';
 import { albumMenu, coverFlow, deleteItemsFlow, itemMenu, itemTagsFlow, moveFlow } from './edit';
 import { IconBack, IconClose, IconMore, Spinner } from './icons';
 import { exitSelection, unwindLayers, useSelectionLayer } from './modal';
@@ -76,12 +76,16 @@ export default function AlbumView(p: Props) {
     unwindLayers(p.viewerIndex !== null ? 1 : 0);
   };
   const menu = () => {
-    if (!album) return;
-    albumMenu(album, lib?.tags ?? [], {
+    const a = isUnsorted ? { id: 'unsorted', name: 'Unsorted', tags: [] as string[] } : album;
+    if (!a) return;
+    albumMenu(a, lib?.tags ?? [], {
       changed: load,
       deleted: () => unwindLayers(1), // pops the sheet and leaves the album
+      readOnly: p.readOnly || isUnsorted, // everyone can save an album for offline; only the owner edits (never Unsorted)
     });
   };
+  // Library: the sheet has Save for offline for everyone. Private: only the owner's edits, which Unsorted has none of.
+  const hasMenu = getSpace() === 'library' || (!isUnsorted && !p.readOnly);
 
   return (
     <div className="screen">
@@ -102,7 +106,7 @@ export default function AlbumView(p: Props) {
           </div>
           <ViewButton />
           <SortButton />
-          {!isUnsorted && !p.readOnly && <button className="icon-btn" onClick={menu} aria-label="Album actions" disabled={!album}><IconMore /></button>}
+          {hasMenu && <button className="icon-btn" onClick={menu} aria-label="Album actions" disabled={!album && !isUnsorted}><IconMore /></button>}
         </header>
       )}
       <div className="seg-wrap">
