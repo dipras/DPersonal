@@ -5,12 +5,14 @@
 //! - Media is read through a custom `vault://<id>` stream: chunks are decrypted in memory
 //!   on demand. No plaintext on disk, no network port.
 //!
-//! mpv is used three ways. `Player` (here) shows a video; `Prober` reads what a video is made of;
-//! `Encoder` converts it for the phone. `ffi` is libmpv itself and `stream` is `vault://`.
+//! mpv is used four ways. `Player` (here) shows a video; `Prober` reads what a video is made of;
+//! `Scrubber` pictures it at any moment for the seek bar's preview; `Encoder` converts it for the phone.
+//! `ffi` is libmpv itself and `stream` is `vault://`.
 
 mod encoder;
 mod ffi;
 mod prober;
+mod scrub;
 mod stream;
 #[cfg(windows)]
 mod win;
@@ -20,6 +22,7 @@ pub mod tests;
 
 pub use encoder::{EncodeSpec, EncodeState, Encoder, SEG_SECS};
 pub use prober::{Probed, Prober};
+pub use scrub::Scrubber;
 
 use std::ffi::{c_void, CStr};
 use std::sync::mpsc::{self, Receiver};

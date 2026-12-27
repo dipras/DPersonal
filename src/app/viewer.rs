@@ -130,6 +130,7 @@ impl App {
         self.seek_drag = None;
         self.video.pos = 0.0;
         self.video.duration = 0.0;
+        self.release_seek_preview();
         let Some(v) = &mut self.viewer else { return };
         v.loaded_at = None;
         v.thumb_requested = false;
@@ -178,6 +179,7 @@ impl App {
             p.set_rect(None);
         }
         self.viewer = None;
+        self.release_seek_preview();
         if self.fullscreen {
             self.fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -377,7 +379,6 @@ impl App {
                 menu_open |= subs_open;
                 seek_hover = hover;
             });
-            self.warm_strip();
         }
 
         let ppp = ctx.pixels_per_point();

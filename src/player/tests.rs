@@ -304,3 +304,195 @@ fn spike_transcode() {
         }
     }
 }
+
+// ---------------------------------------------------------------- Scrubber
+
+/// A test pattern of `size` ("1280x720"), `secs` long, as mp4.
+fn encode_sized(api: &Api, dst: &std::path::Path, size: &str, secs: u32) {
+    let enc = H::new(api, &[("config", "no"), ("terminal", "no"), ("o", dst.to_str().unwrap()), ("of", "mp4"), ("ovc", "mpeg4")]);
+    enc.cmd(&["loadfile", &format!("av://lavfi:testsrc2=duration={secs}:size={size}:rate=25")]);
+    enc.wait_for(MPV_EVENT_END_FILE, 60.0);
+}
+
+/// The same mp4 with a "turn 90 degrees" display matrix in its track header, like a phone video held upright.
+fn turned_90(mp4: &[u8]) -> Vec<u8> {
+    let mut out = mp4.to_vec();
+    let at = out.windows(4).position(|w| w == b"tkhd").expect("a track header");
+    // After the box name: version and flags (4), then the times, track id, duration, and 16 more bytes.
+    let times = if out[at + 4] == 1 { 32 } else { 20 };
+    let m = at + 4 + 4 + times + 16;
+    let matrix: [i32; 9] = [0, 0x0001_0000, 0, -0x0001_0000, 0, 0, 0, 0, 0x4000_0000];
+    for (i, v) in matrix.iter().enumerate() {
+        out[m + 4 * i..m + 4 * i + 4].copy_from_slice(&v.to_be_bytes());
+    }
+    out
+}
+
+/// A vault holding one video (the file `mp4`), opened as the desktop's library. Its id.
+fn vault_with(dir: &std::path::Path, mp4: &std::path::Path) -> (Arc<Shared>, String) {
+    let len = std::fs::metadata(mp4).unwrap().len();
+    let vault = Vault::new(dir.join("vault"));
+    let (master, mut index) = vault.create("test-password").unwrap();
+    let id = crypto::random_id();
+    object::encrypt_to(Some(&master), &id, std::fs::File::open(mp4).unwrap(), len, &vault.object_path(&id)).unwrap();
+    index.items.push(Item {
+        id: id.clone(),
+        name: "sample.mp4".into(),
+        folder: String::new(),
+        album: None,
+        tags: Vec::new(),
+        kind: Kind::Video,
+        mime: "video/mp4".into(),
+        size: len,
+        added: 0,
+        modified: 0,
+        sha256: String::new(),
+        thumb: None,
+        subs: Vec::new(),
+        resume: None,
+        media: None,
+    });
+    let shared = Arc::new(Shared::new());
+    shared.set_session(Session { vault, master, index: Mutex::new(index), subs: Default::default() });
+    shared.desktop_private.store(true, std::sync::atomic::Ordering::SeqCst);
+    (shared, id)
+}
+
+/// Ask a scrubber for a picture and wait for the answer to it.
+fn scrub_answer(s: &super::Scrubber, sess: &Arc<Session>, id: &str, at: f64) -> super::scrub::Answer {
+    s.ask(sess.clone(), id, at);
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(a) = s.take() {
+            if a.id == id {
+                return a;
+            }
+        }
+        assert!(start.elapsed().as_secs() < 30, "no answer for {id} at {at}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_scrubber_pictures_the_video_at_the_moment_asked() {
+    let Ok(api) = Api::load() else {
+        eprintln!("libmpv not found, skipping");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("dpv-scrub-{}", crypto::random_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mp4 = dir.join("wide.mp4");
+    encode_sized(&api, &mp4, "1280x720", 8);
+    let (shared, id) = vault_with(&dir, &mp4);
+    let sess = shared.session().unwrap();
+    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let w = woken.clone();
+    let s = super::Scrubber::new(shared.clone(), move || {
+        w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+
+    // A picture from the video itself, scaled down by mpv to the preview's height, in the video's shape.
+    let early = scrub_answer(&s, &sess, &id, 1.0).picture.expect("a picture at 1 s");
+    assert_eq!((early.w, early.h), (640, super::prober::SCRUB_HEIGHT), "16:9, scaled from 1280x720");
+    assert_eq!(early.rgb.len(), (early.w * early.h * 3) as usize);
+    assert!(s.alive());
+    assert!(woken.load(std::sync::atomic::Ordering::SeqCst) >= 1, "the window is told to redraw when a picture is ready");
+
+    // Another moment, another picture; the same moment again, the same picture.
+    let late = scrub_answer(&s, &sess, &id, 6.0).picture.expect("a picture at 6 s");
+    assert_ne!(early.rgb, late.rgb, "1 s and 6 s of the test pattern look different");
+    let again = scrub_answer(&s, &sess, &id, 1.0).picture.unwrap();
+    assert_eq!(early.rgb, again.rgb);
+
+    // The end, and past it (or before the start): still a picture.
+    for at in [7.99, 8.0, 100.0, -3.0, 0.0] {
+        let p = scrub_answer(&s, &sess, &id, at).picture.unwrap_or_else(|| panic!("no picture at {at}"));
+        assert_eq!((p.w, p.h), (640, super::prober::SCRUB_HEIGHT), "at {at}");
+    }
+
+    // A video that isn't there has no picture, and asking again doesn't hang on it; the real one still works.
+    let ghost = crypto::random_id();
+    assert!(scrub_answer(&s, &sess, &ghost, 1.0).picture.is_none());
+    assert!(scrub_answer(&s, &sess, &ghost, 2.0).picture.is_none());
+    assert!(scrub_answer(&s, &sess, &id, 3.0).picture.is_some());
+
+    // Let go of the video (the viewer moved on); asking again opens it afresh.
+    s.release();
+    assert!(scrub_answer(&s, &sess, &id, 2.0).picture.is_some());
+
+    // The library locked: nothing to read from, so no picture, and no crash.
+    shared.lock();
+    s.release();
+    let stale = scrub_answer(&s, &sess, &id, 4.0);
+    assert!(stale.picture.is_none(), "a locked library is not read");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_newer_question_replaces_one_that_has_not_been_started() {
+    let Ok(api) = Api::load() else {
+        eprintln!("libmpv not found, skipping");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("dpv-scrub-{}", crypto::random_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mp4 = dir.join("wide.mp4");
+    encode_sized(&api, &mp4, "640x360", 8);
+    let (shared, id) = vault_with(&dir, &mp4);
+    let sess = shared.session().unwrap();
+    let s = super::Scrubber::new(shared.clone(), || {});
+    // The first picture also opens the video; after that each one takes a fraction of a second.
+    scrub_answer(&s, &sess, &id, 0.5).picture.expect("a picture");
+    // The pointer sweeps the bar: forty questions in a blink.
+    let start = std::time::Instant::now();
+    for i in 0..40 {
+        s.ask(sess.clone(), &id, i as f64 * 0.19);
+    }
+    let last = 39.0 * 0.19;
+    let mut seen = Vec::new();
+    loop {
+        if let Some(a) = s.take() {
+            assert!(a.picture.is_some());
+            seen.push(a.at);
+            if a.at == last {
+                break;
+            }
+        }
+        assert!(start.elapsed().as_secs() < 30, "the last question was never answered; saw {seen:?}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // A few were answered on the way, not forty: the older questions were dropped, not queued behind.
+    assert!(seen.len() <= 4, "answered {} of 40: {seen:?}", seen.len());
+    assert!(start.elapsed().as_secs_f64() < 5.0, "the last answer took {:?}", start.elapsed());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(s.take().is_none(), "nothing left over once the last question is answered");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_phone_video_held_upright_is_pictured_upright() {
+    let Ok(api) = Api::load() else {
+        eprintln!("libmpv not found, skipping");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("dpv-scrub-{}", crypto::random_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wide = dir.join("wide.mp4");
+    encode_sized(&api, &wide, "1280x720", 4);
+    let turned = dir.join("turned.mp4");
+    std::fs::write(&turned, turned_90(&std::fs::read(&wide).unwrap())).unwrap();
+    let (shared, id) = vault_with(&dir, &turned);
+    let sess = shared.session().unwrap();
+
+    // The library knows it as 720x1280 (portrait), and the picture agrees.
+    let Probed::Found(info) = Prober::new(shared.clone()).unwrap().probe(&sess, &id) else { panic!("probe") };
+    assert!(info.w < info.h && info.rot != 0, "{}x{} turned {}", info.w, info.h, info.rot);
+    let s = super::Scrubber::new(shared.clone(), || {});
+    let p = scrub_answer(&s, &sess, &id, 1.0).picture.expect("a picture");
+    assert!(p.w < p.h, "{}x{}: upright, not on its side", p.w, p.h);
+    assert_eq!((p.w, p.h), (360, 640));
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}

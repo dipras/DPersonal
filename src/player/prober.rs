@@ -19,6 +19,9 @@ pub enum Probed {
     Skipped,
 }
 
+/// How tall (in pixels) a picture for the seek bar's preview is made: a few times the card it goes on.
+pub const SCRUB_HEIGHT: u32 = 360;
+
 /// What `Prober::probe_frame` brings back besides the numbers.
 #[derive(Default)]
 pub struct Pictures {
@@ -33,6 +36,8 @@ pub struct Prober {
     api: Api,
     h: *mut c_void,
     ctx: &'static ProbeCtx,
+    /// A video is open for `frame_at` (see `open`).
+    open_file: bool,
 }
 
 // SAFETY: the mpv handle is only used through &mut self.
@@ -40,8 +45,19 @@ unsafe impl Send for Prober {}
 
 impl Prober {
     pub fn new(shared: Arc<Shared>) -> Result<Self> {
+        Self::with_options(shared, &[])
+    }
+
+    /// A prober that keeps one video open and pictures it at any moment (`open`, `frame_at`), for the preview
+    /// over the seek bar. Pictures come out at most `SCRUB_HEIGHT` high, scaled by mpv before they are copied,
+    /// and a seek past the end leaves the last picture up instead of closing the file.
+    pub fn for_scrubbing(shared: Arc<Shared>) -> Result<Self> {
+        Self::with_options(shared, &[("vf", &format!("scale=-2:{SCRUB_HEIGHT}")), ("keep-open", "yes")])
+    }
+
+    fn with_options(shared: Arc<Shared>, extra: &[(&str, &str)]) -> Result<Self> {
         let api = Api::load()?;
-        let h = api.new_handle(&[
+        let mut options = vec![
             ("config", "no"),
             ("terminal", "no"),
             ("vo", "null"),
@@ -57,9 +73,11 @@ impl Prober {
             ("cache", "no"),
             ("demuxer-max-bytes", "8MiB"),
             ("demuxer-max-back-bytes", "1MiB"),
-        ])?;
+        ];
+        options.extend_from_slice(extra);
+        let h = api.new_handle(&options)?;
         let ctx = ProbeCtx::attach(&api, h, shared, None)?;
-        Ok(Self { api, h, ctx })
+        Ok(Self { api, h, ctx, open_file: false })
     }
 
     fn cmd(&self, args: &[&str]) -> bool {
@@ -166,11 +184,11 @@ impl Prober {
             let dur = info.dur as f64;
             if thumb {
                 // A little way in, so it isn't a black first frame.
-                pics.thumb = self.grab_frame(if dur > 3.0 { (dur * 0.1).clamp(1.0, 10.0) } else { 0.0 });
+                pics.thumb = self.grab_frame(if dur > 3.0 { (dur * 0.1).clamp(1.0, 10.0) } else { 0.0 }, 0.2);
             }
             if strip && dur > 0.0 {
                 let n = crate::thumbs::STRIP_FRAMES;
-                let frames: Vec<Frame> = (0..n).filter_map(|i| self.grab_frame(dur * (i as f64 + 0.5) / n as f64)).collect();
+                let frames: Vec<Frame> = (0..n).filter_map(|i| self.grab_frame(dur * (i as f64 + 0.5) / n as f64, 0.2)).collect();
                 // All or nothing: the strip is cut into equal parts.
                 if frames.len() == n {
                     pics.strip = frames;
@@ -181,9 +199,34 @@ impl Prober {
         (if info.known() { Probed::Found(info) } else { Probed::Unreadable }, pics)
     }
 
+    /// Open video `id` of `sess`, replacing what was open. Its length in seconds, or None if it would not open.
+    pub fn open(&mut self, sess: &Arc<Session>, id: &str) -> Option<f64> {
+        self.close();
+        *self.ctx.target.lock().unwrap() = Some(sess.clone());
+        self.open_file = true;
+        if !self.cmd(&["loadfile", &format!("vault://{id}")]) || !self.wait_loaded(10.0) {
+            self.close();
+            return None;
+        }
+        self.prop("duration").and_then(|s| s.parse::<f64>().ok()).filter(|d| *d > 0.0)
+    }
+
+    /// Let go of the open video, and of the library it was read from.
+    pub fn close(&mut self) {
+        if std::mem::take(&mut self.open_file) {
+            self.finish();
+        }
+        *self.ctx.target.lock().unwrap() = None;
+    }
+
+    /// A picture of the open video near `at` seconds: the keyframe nearest, which is quick to reach.
+    pub fn frame_at(&self, at: f64) -> Option<Frame> {
+        self.grab_frame(at, 0.01)
+    }
+
     /// A picture of the loaded video at `at` seconds.
-    /// A picture of the loaded video at `at` seconds.
-    fn grab_frame(&self, at: f64) -> Option<Frame> {
+    /// `poll` is how long to wait, in seconds, between looks for the picture.
+    fn grab_frame(&self, at: f64, poll: f64) -> Option<Frame> {
         if at > 0.0 && self.cmd(&["seek", &format!("{at}"), "absolute+keyframes"]) {
             let start = std::time::Instant::now();
             while start.elapsed().as_secs() < 8 {
@@ -194,13 +237,16 @@ impl Prober {
             }
         }
         // The first frame may not be ready yet.
-        for _ in 0..10 {
+        let start = std::time::Instant::now();
+        loop {
             if let Some(frame) = self.api.screenshot_rgb(self.h) {
                 return Some(frame);
             }
-            unsafe { (self.api.wait_event)(self.h, 0.2) };
+            if start.elapsed().as_secs_f64() > 2.0 {
+                return None;
+            }
+            unsafe { (self.api.wait_event)(self.h, poll) };
         }
-        None
     }
 }
 

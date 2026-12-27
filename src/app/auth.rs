@@ -199,6 +199,8 @@ impl App {
                 p.stop();
                 p.set_rect(None);
             }
+            // The hidden mpv behind the seek bar's preview may have a video of the space being left open.
+            self.release_seek_preview();
         }
         self.shared.desktop_private.store(private, Ordering::SeqCst);
         self.in_private = private;

@@ -379,6 +379,8 @@ pub struct App {
     dialog: Option<Dialog>,
     /// The details of a photo, a video or a game (right-click, or ⋯).
     details: Option<details::Details>,
+    /// The picture over the video seek bar (and the hidden mpv that makes it).
+    seek_preview: seek_preview::SeekPreview,
     settings: Option<SettingsForm>,
     toast: Option<(String, Instant)>,
     /// Password being typed for an archive the importer asked about.
@@ -469,6 +471,7 @@ impl App {
             seek_drag: None,
             dialog: None,
             details: None,
+            seek_preview: Default::default(),
             settings: None,
             toast: None,
             archive_pw: String::new(),
