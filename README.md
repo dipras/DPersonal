@@ -183,6 +183,14 @@ Changing the network password logs every phone out. Wrong network-password tries
 
 Optional, and it needs **HTTPS** (the switch is greyed out without it). Turn on *Settings → Install as app*. The PC creates its own certificate authority (it never leaves the PC and is created only when you switch this on). On the phone: scan the first QR code, install the downloaded certificate as a CA certificate (Settings shows the steps and the fingerprint to compare), then open the second QR code's address (`https://<pc-name>.local:8443`) and choose *Install app*.
 
+Installing works on the default port 8443; port 443 only makes the address shorter (no `:8443`). Linux keeps ports below 1024 for root, so saving 443 in *Settings* asks for your password once. It does the same as:
+
+```sh
+echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/50-dpersonal.conf && sudo sysctl --system
+```
+
+It lets any program on this PC listen on port 80 and up (80 is used to send `http://` to `https://`). If you use a firewall, open `443/tcp` and `80/tcp`. Delete that file and reboot to undo it.
+
 Phones that skip this keep using the browser. The server certificate follows the PC name and LAN IP by itself, and the phone's copy of the CA stays valid. If `.local` doesn't resolve, the same page works by the PC's IP. Switching it off, or switching HTTPS off, returns to the self-signed certificate. The service worker only stores the page and its scripts, never library content.
 
 </details>

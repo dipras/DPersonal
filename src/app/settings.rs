@@ -40,6 +40,20 @@ impl App {
                 }
             }
         }
+        // The low port was allowed (or not): carry on with saving it.
+        let mut allowed_port = None;
+        if let Some((port, rx)) = &form.port_task {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(()) => allowed_port = Some(*port),
+                    Err(e) => {
+                        form.port_msg = format!("Port {port} not allowed. {e}");
+                        form.port_ok = false;
+                    }
+                }
+                form.port_task = None;
+            }
+        }
         let mut open = true;
         let mut save = false;
         let mut change_pw = false;
@@ -115,8 +129,8 @@ impl App {
                 if server_on {
                     row(ui, "Port", |ui| {
                         // Right to left: Save sits at the edge, the field left of it.
-                        let typed = form.port_text.trim().parse::<u16>().ok().filter(|p| *p >= 443);
-                        let changed = typed.is_some_and(|p| p != cur_port);
+                        let typed = typed_port(&form.port_text);
+                        let changed = typed.is_some_and(|p| p != cur_port) && form.port_task.is_none();
                         let save_btn = egui::Button::new(RichText::new("Save").color(Color32::WHITE)).fill(ACCENT).min_size(vec2(56.0, 26.0));
                         let clicked = ui.add_enabled(changed, save_btn).on_hover_text("Use this port (443 or higher)").clicked();
                         let field = ui.add(egui::TextEdit::singleline(&mut form.port_text).desired_width(64.0).horizontal_align(Align::Max));
@@ -126,10 +140,15 @@ impl App {
                         }
                         apply_port = changed && (clicked || enter);
                     });
-                    if !form.port_text.trim().is_empty() && form.port_text.trim().parse::<u16>().ok().filter(|p| *p >= 443).is_none() {
+                    if !form.port_text.trim().is_empty() && typed_port(&form.port_text).is_none() {
                         ui.label(RichText::new("Use a number from 443 to 65535.").color(DANGER).small());
                     }
-                    status_line(ui, false, &form.port_msg, form.port_ok);
+                    if typed_port(&form.port_text).is_some_and(|p| p != cur_port && crate::server::port_needs_permission(p)) && form.port_task.is_none() {
+                        let warning = "Linux keeps this port for root. Save asks for your password once, then any program on this PC may use port 80 and up.";
+                        ui.add(egui::Label::new(RichText::new(warning).color(MUTED).small()).wrap());
+                    }
+                    let waiting = form.port_task.is_some();
+                    status_line(ui, waiting, if waiting { "Waiting for your password…" } else { &form.port_msg }, waiting || form.port_ok);
                     row(ui, "Reachable from", |ui| {
                         egui::ComboBox::from_id_salt("bind").selected_text(bind_label(bind)).show_ui(ui, |ui| {
                             for b in [Bind::Localhost, Bind::Ipv4, Bind::Ipv6] {
@@ -321,25 +340,39 @@ impl App {
         if let Some(on) = toggle_server {
             crate::server::set_enabled(&self.shared, on);
         }
-        if apply_port {
-            if let Some(new) = form.port_text.trim().parse::<u16>().ok().filter(|p| *p >= 443) {
-                self.shared.config.lock().unwrap().server_port = new;
-                let _ = self.shared.save_config();
-                let res = if server_on { crate::server::start(&self.shared) } else { Ok(()) };
-                match res {
-                    Ok(()) => {
-                        form.port_msg = format!("Saved. Phone access now uses port {new}.");
-                        form.port_ok = true;
-                    }
-                    Err(e) => {
-                        // Keep what worked: back to the old port, and say why the new one didn't.
-                        self.shared.config.lock().unwrap().server_port = cur_port;
-                        let _ = self.shared.save_config();
-                        let _ = crate::server::start(&self.shared);
-                        form.port_text = cur_port.to_string();
-                        form.port_msg = format!("Port {new} didn't work ({e:#}). Still on {cur_port}.");
-                        form.port_ok = false;
-                    }
+        let mut new_port = allowed_port;
+        if let Some(new) = typed_port(&form.port_text).filter(|_| apply_port) {
+            if crate::server::port_needs_permission(new) {
+                let st = self.shared.clone();
+                let (tx, rx) = mpsc::channel();
+                form.port_task = Some((new, rx));
+                form.port_msg.clear();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::server::allow_low_ports().map_err(|e| format!("{e:#}")));
+                    st.notify();
+                });
+            } else {
+                new_port = Some(new);
+            }
+        }
+        if let Some(new) = new_port {
+            form.port_text = new.to_string();
+            self.shared.config.lock().unwrap().server_port = new;
+            let _ = self.shared.save_config();
+            let res = if server_on { crate::server::start(&self.shared) } else { Ok(()) };
+            match res {
+                Ok(()) => {
+                    form.port_msg = format!("Saved. Phone access now uses port {new}.");
+                    form.port_ok = true;
+                }
+                Err(e) => {
+                    // Keep what worked: back to the old port, and say why the new one didn't.
+                    self.shared.config.lock().unwrap().server_port = cur_port;
+                    let _ = self.shared.save_config();
+                    let _ = crate::server::start(&self.shared);
+                    form.port_text = cur_port.to_string();
+                    form.port_msg = format!("Port {new} didn't work ({e:#}). Still on {cur_port}.");
+                    form.port_ok = false;
                 }
             }
         }
@@ -509,6 +542,10 @@ impl App {
             let _ = crate::server::start(&self.shared); // no network password there yet: the error shows in Settings
         }
     }
+}
+
+fn typed_port(text: &str) -> Option<u16> {
+    text.trim().parse().ok().filter(|p| *p >= 443)
 }
 
 fn bind_label(b: Bind) -> &'static str {

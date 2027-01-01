@@ -124,6 +124,7 @@ impl App {
             port_text: c.server_port.to_string(),
             port_msg: String::new(),
             port_ok: false,
+            port_task: None,
             has_net_pw,
             net1: String::new(),
             net2: String::new(),

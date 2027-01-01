@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.1
+
+### Added
+- **Port 443 on Linux from Settings.** Linux keeps ports below 1024 for root. Saving such a port now asks for your password once and then uses it; before that it only failed with *Permission denied*.
+
+### Fixed
+- **A long error in Settings no longer stretches the window** and pushes the switches out of place. It wraps onto more lines.
+
 ## 1.9.0
 
 ### Added

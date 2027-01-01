@@ -293,6 +293,8 @@ struct SettingsForm {
     port_text: String,
     port_msg: String,
     port_ok: bool,
+    /// Linux: the password dialog for a low port is open; the port is saved when it is allowed.
+    port_task: Option<(u16, Task)>,
     /// The library has a network password.
     has_net_pw: bool,
     /// Phone access was switched on without a network password: it starts once that is set.

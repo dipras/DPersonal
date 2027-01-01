@@ -153,6 +153,11 @@ pub(super) fn listen(bind: Bind, port: u16) -> Result<TcpListener> {
     };
     open().map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => anyhow!("port {port} is in use"),
+        #[cfg(target_os = "linux")]
+        std::io::ErrorKind::PermissionDenied if port < 1024 => anyhow!(
+            "Linux keeps ports below 1024 for root. To allow them, run once in a terminal:\n\
+             echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/50-dpersonal.conf && sudo sysctl --system"
+        ),
         _ => anyhow!("can't listen on {addr}: {e}"),
     })
 }
@@ -331,6 +336,25 @@ pub(super) async fn redirect(mut stream: tokio::net::TcpStream, port: u16) -> st
     let res = format!("HTTP/1.1 301 Moved Permanently\r\nLocation: https://{host}{port}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     stream.write_all(res.as_bytes()).await?;
     stream.shutdown().await
+}
+
+/// Linux keeps low ports for root: `port` can't be used until the limit is lowered.
+pub fn port_needs_permission(port: u16) -> bool {
+    let limit = if cfg!(target_os = "linux") { std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start").ok() } else { None };
+    limit.and_then(|s| s.trim().parse::<u16>().ok()).is_some_and(|first| port < first)
+}
+
+/// Lower that limit to 80 (80 sends `http://` to `https://`), now and after reboots. The desktop asks for the
+/// password; this waits for the answer, so call it off the UI thread.
+pub fn allow_low_ports() -> Result<()> {
+    const SCRIPT: &str = "echo net.ipv4.ip_unprivileged_port_start=80 > /etc/sysctl.d/50-dpersonal.conf && sysctl -p /etc/sysctl.d/50-dpersonal.conf";
+    let out = std::process::Command::new("pkexec").args(["/bin/sh", "-c", SCRIPT]).output();
+    match out {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) if o.status.code() == Some(126) => Err(anyhow!("The password dialog was closed.")),
+        Ok(o) => Err(anyhow!("{}", String::from_utf8_lossy(&o.stderr).trim().to_string())),
+        Err(e) => Err(anyhow!("can't ask for permission (pkexec): {e}")),
+    }
 }
 
 pub fn stop() {

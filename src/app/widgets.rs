@@ -383,7 +383,8 @@ pub(super) fn status_line(ui: &mut egui::Ui, busy: bool, msg: &str, ok: bool) {
             ui.spinner();
         }
         if !msg.is_empty() {
-            ui.label(RichText::new(msg).color(if ok { OK } else { DANGER }));
+            // Wrapped: a side-by-side layout would otherwise stretch the window to fit a long error.
+            ui.add(egui::Label::new(RichText::new(msg).color(if ok { OK } else { DANGER })).wrap());
         }
     });
 }

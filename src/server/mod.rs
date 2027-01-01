@@ -17,7 +17,7 @@ mod uploads;
 #[cfg(test)]
 mod tests;
 
-pub use lifecycle::{ca_url, is_running, last_error, pwa_url, set_enabled, start, stop, tailscale_url, url, write_private};
+pub use lifecycle::{ca_url, is_running, last_error, port_needs_permission, allow_low_ports, pwa_url, set_enabled, start, stop, tailscale_url, url, write_private};
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
