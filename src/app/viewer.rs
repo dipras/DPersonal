@@ -2,7 +2,15 @@
 
 use super::seek_preview::{self, SeekHover};
 use super::*;
+use crate::player::MouseButton;
 use crate::subs;
+
+/// How far a double click on the video jumps, in seconds.
+const DOUBLE_CLICK_SEEK: f64 = 10.0;
+/// How much one notch of the wheel changes the volume, in percent.
+const WHEEL_VOLUME: f64 = 5.0;
+/// How long the fullscreen controls stay after the mouse stops.
+const CONTROLS_LINGER: Duration = Duration::from_millis(2500);
 
 impl App {
     pub(super) fn poll_player(&mut self, ctx: &egui::Context) {
@@ -18,6 +26,8 @@ impl App {
                 PlayerEvent::Next => self.step(1),
                 PlayerEvent::Prev => self.step(-1),
                 PlayerEvent::Fullscreen => self.toggle_fullscreen(ctx),
+                PlayerEvent::Mouse(button, double) => self.video_mouse(ctx, button, double),
+                PlayerEvent::Wheel(notches) => self.video_wheel(notches as f64),
                 PlayerEvent::FileLoaded => {
                     if let Some(v) = &mut self.viewer {
                         v.loaded_at = Some(Instant::now());
@@ -201,7 +211,69 @@ impl App {
 
     pub(super) fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
         self.fullscreen = !self.fullscreen;
+        self.controls.moved = Instant::now();
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+    }
+
+    /// A mouse button on what mpv shows. The second click of a double click comes as a single one
+    /// too, first, so a double middle click leaves pause as it was.
+    fn video_mouse(&mut self, ctx: &egui::Context, button: MouseButton, double: bool) {
+        let Some(kind) = self.viewer.as_ref().map(|v| v.item.kind) else { return };
+        // A photo egui can't read is shown by mpv: it is clicked through like any photo.
+        if kind == Kind::Image && button != MouseButton::Middle {
+            if !double {
+                self.step(if button == MouseButton::Left { -1 } else { 1 });
+            }
+            return;
+        }
+        let Some(p) = &self.player else { return };
+        match (button, double) {
+            (MouseButton::Left, true) => {
+                p.seek_by(-DOUBLE_CLICK_SEEK);
+                p.show_text(&format!("-{DOUBLE_CLICK_SEEK} s"));
+            }
+            (MouseButton::Right, true) => {
+                p.seek_by(DOUBLE_CLICK_SEEK);
+                p.show_text(&format!("+{DOUBLE_CLICK_SEEK} s"));
+            }
+            (MouseButton::Middle, false) => p.toggle_pause(),
+            (MouseButton::Middle, true) => self.toggle_fullscreen(ctx),
+            (MouseButton::Left | MouseButton::Right, false) => {}
+        }
+    }
+
+    /// The wheel over the video turns the volume up and down; `notches` may be a fraction (touchpads).
+    fn video_wheel(&mut self, notches: f64) {
+        let Some(p) = &self.player else { return };
+        self.video.volume = (self.video.volume + notches * WHEEL_VOLUME).clamp(0.0, 130.0);
+        p.set_volume(self.video.volume);
+        p.show_text(&format!("Volume {:.0}%", self.video.volume));
+    }
+
+    /// Whether the controls lie over the video now: in fullscreen they come with the mouse and go again
+    /// when it rests away from them.
+    fn controls_shown(&mut self, ctx: &egui::Context) -> bool {
+        let c = &mut self.controls;
+        #[cfg(windows)]
+        {
+            // mpv's window takes the mouse events, so ask where the pointer is.
+            let at = crate::player::cursor_pos();
+            if at != c.cursor {
+                c.cursor = at;
+                c.moved = Instant::now();
+            }
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        let (moved, over) = ctx.input(|i| (i.pointer.delta() != egui::Vec2::ZERO, i.pointer.hover_pos().is_some_and(|p| c.rect.is_some_and(|r| r.contains(p)))));
+        if moved {
+            c.moved = Instant::now();
+        }
+        let idle = c.moved.elapsed();
+        let shown = over || c.held || self.seek_drag.is_some() || idle < CONTROLS_LINGER;
+        if shown {
+            ctx.request_repaint_after(CONTROLS_LINGER.saturating_sub(idle).max(Duration::from_millis(100)));
+        }
+        shown
     }
 
     /// The viewed item is gone from the view: show the next one, or close.
@@ -371,18 +443,45 @@ impl App {
             });
         }
 
+        // Under the video in the window; over it in fullscreen, so the picture has the whole screen.
         let mut seek_hover = None;
-        if is_video {
-            egui::TopBottomPanel::bottom("video_controls").frame(bar_frame().fill(Color32::BLACK)).show_separator_line(false).show(ctx, |ui| {
+        let overlay = is_video && self.fullscreen && self.controls_shown(ctx);
+        self.controls.rect = None;
+        if is_video && (!self.fullscreen || overlay) {
+            let frame = bar_frame().fill(Color32::BLACK);
+            let mut held = false;
+            let mut bar = |ui: &mut egui::Ui| {
                 let (a, subs_open, hover) = self.ui_video_controls(ui);
                 action = a.or(action.take());
-                menu_open |= subs_open;
+                held = subs_open;
                 seek_hover = hover;
-            });
+            };
+            if overlay {
+                let width = ctx.screen_rect().width() - frame.inner_margin.sum().x;
+                let area = egui::Area::new(egui::Id::new("video_overlay")).anchor(Align2::LEFT_BOTTOM, vec2(0.0, 0.0)).fade_in(false);
+                let shown = area.show(ctx, |ui| {
+                    frame.show(ui, |ui| {
+                        ui.set_width(width);
+                        bar(ui);
+                    });
+                });
+                self.controls.rect = Some(shown.response.rect);
+            } else {
+                egui::TopBottomPanel::bottom("video_controls").frame(frame).show_separator_line(false).show(ctx, bar);
+            }
+            menu_open |= held;
+            self.controls.held = held;
+        } else {
+            self.controls.held = false;
         }
 
         let ppp = ctx.pixels_per_point();
         let mut video_rect: Option<[i32; 4]> = None;
+        // Filled on Linux only; on Windows mpv reports the clicks.
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut mouse: Vec<(MouseButton, bool)> = Vec::new();
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut wheel = 0.0;
         egui::CentralPanel::default().frame(Frame::default().fill(Color32::BLACK)).show(ctx, |ui| {
             let rect = ui.max_rect();
             let v = self.viewer.as_ref().unwrap();
@@ -416,12 +515,23 @@ impl App {
                     if let Some(p) = &self.player {
                         ui.painter().add(p.shape(rect));
                         let resp = ui.allocate_rect(rect, Sense::click());
-                        if resp.clicked() {
-                            action = Some(Action::Step(-1));
-                        } else if resp.secondary_clicked() {
-                            action = Some(Action::Step(1));
-                        } else if resp.middle_clicked() {
-                            p.toggle_pause();
+                        for (b, button) in [(PointerButton::Primary, MouseButton::Left), (PointerButton::Secondary, MouseButton::Right), (PointerButton::Middle, MouseButton::Middle)] {
+                            if resp.clicked_by(b) {
+                                mouse.push((button, false));
+                            }
+                            // egui counts on past two: further quick clicks keep seeking, but don't flip fullscreen back.
+                            if resp.double_clicked_by(b) || (button != MouseButton::Middle && resp.triple_clicked_by(b)) {
+                                mouse.push((button, true));
+                            }
+                        }
+                        if resp.hovered() {
+                            // egui gives points; a notch of a mouse wheel is this many.
+                            let notch = ui.ctx().options(|o| o.line_scroll_speed);
+                            wheel = (ui.input(|i| i.raw_scroll_delta.y) / notch) as f64;
+                        }
+                        // Out of the way along with the controls.
+                        if self.fullscreen && !overlay && resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
                         }
                     }
                 }
@@ -436,14 +546,17 @@ impl App {
                 }
             }
         });
-        // The card over the seek bar lies over the video as well.
-        let hole = seek_hover.map(|h| seek_preview::physical(self.ui_seek_preview(ctx, h).expand(1.0), ppp));
-        // An open menu or dialog would be hidden behind the video window. The card isn't: the video window
-        // gets a hole where it is, and the video stays.
+        // The card over the seek bar lies over the video as well, and so do the fullscreen controls.
+        let mut holes: Vec<[i32; 4]> = self.controls.rect.map(|r| seek_preview::physical(r, ppp)).into_iter().collect();
+        if let Some(h) = seek_hover {
+            holes.push(seek_preview::physical(self.ui_seek_preview(ctx, h).expand(1.0), ppp));
+        }
+        // An open menu or dialog would be hidden behind the video window. The card and the controls aren't:
+        // the video window gets holes where they are, and the video stays.
         let covered = menu_open || ctx.memory(|m| m.any_popup_open()) || self.dialog.is_some() || self.details.is_some();
         if let Some(p) = &mut self.player {
             p.set_rect(if covered { None } else { video_rect });
-            p.set_cutout(if covered { None } else { hole });
+            p.set_cutouts(if covered { &[] } else { &holes });
         }
 
         if !ctx.wants_keyboard_input() && self.dialog.is_none() && self.details.is_none() && self.settings.is_none() {
@@ -488,6 +601,13 @@ impl App {
                     action = Some(Action::Step(1));
                 }
             });
+        }
+
+        if wheel != 0.0 {
+            self.video_wheel(wheel);
+        }
+        for (button, double) in mouse {
+            self.video_mouse(ctx, button, double);
         }
 
         match action {

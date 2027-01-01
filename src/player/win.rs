@@ -1,6 +1,7 @@
 //! The child window mpv draws into on Windows (`wid`).
 
 use std::ffi::c_void;
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -42,21 +43,30 @@ pub fn place(child: isize, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
-/// Cut a rectangle (in the child's own pixels) out of the video window, so what the app draws shows through
-/// it while the video keeps playing around it. None gives the whole window back.
-pub fn cut_hole(child: isize, size: [i32; 2], hole: Option<[i32; 4]>) {
+/// Cut rectangles (in the child's own pixels) out of the video window, so what the app draws shows through
+/// them while the video keeps playing around. No holes gives the whole window back.
+pub fn cut_holes(child: isize, size: [i32; 2], holes: &[[i32; 4]]) {
     unsafe {
-        let Some([x, y, w, h]) = hole else {
+        if holes.is_empty() {
             SetWindowRgn(child as *mut c_void, std::ptr::null_mut(), 1);
             return;
-        };
+        }
         let whole = CreateRectRgn(0, 0, size[0].max(1), size[1].max(1));
-        let cut = CreateRectRgn(x, y, x + w, y + h);
-        CombineRgn(whole, whole, cut, RGN_DIFF);
-        DeleteObject(cut);
+        for &[x, y, w, h] in holes {
+            let cut = CreateRectRgn(x, y, x + w, y + h);
+            CombineRgn(whole, whole, cut, RGN_DIFF);
+            DeleteObject(cut);
+        }
         // The window owns the region from here on.
         SetWindowRgn(child as *mut c_void, whole, 1);
     }
+}
+
+/// Where the mouse pointer is on the screen. The app hears nothing of it while it is over the video window.
+pub fn cursor_pos() -> [i32; 2] {
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut p) };
+    [p.x, p.y]
 }
 
 pub fn hide(child: isize, parent: isize) {

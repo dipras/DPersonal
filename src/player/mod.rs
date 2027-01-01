@@ -16,6 +16,8 @@ mod scrub;
 mod stream;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+pub use win::cursor_pos;
 
 #[cfg(test)]
 pub mod tests;
@@ -54,9 +56,21 @@ pub enum PlayerEvent {
     Next,
     Prev,
     Fullscreen,
+    /// A mouse button on the video (Windows: mpv's window gets the clicks), and whether it was the
+    /// second of a double click.
+    Mouse(MouseButton, bool),
+    /// A notch of the wheel on the video (Windows): 1 up, -1 down.
+    Wheel(i8),
     FileLoaded,
     EndFileError,
     Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -94,9 +108,9 @@ pub struct Player {
     visible: bool,
     #[cfg(windows)]
     last_rect: [i32; 4],
-    /// The hole cut out of the video window now, and the size of the window it was cut for.
+    /// The holes cut out of the video window now, and the size of the window they were cut for.
     #[cfg(windows)]
-    cut: Option<([i32; 4], [i32; 2])>,
+    cut: (Vec<[i32; 4]>, [i32; 2]),
     #[cfg(not(windows))]
     video: Arc<crate::gl_video::GlVideo>,
     pub events: Receiver<PlayerEvent>,
@@ -163,13 +177,17 @@ impl Player {
             ("ctrl+w", "script-message dp-close"),
             ("CLOSE_WIN", "script-message dp-close"),
             ("f", "script-message dp-fullscreen"),
-            ("MBTN_LEFT", "script-message dp-prev"),
-            ("MBTN_RIGHT", "script-message dp-next"),
-            ("MBTN_LEFT_DBL", "ignore"),
-            ("MBTN_RIGHT_DBL", "ignore"),
+            // What these do is up to the app. A double click sends the single one twice as well.
+            ("MBTN_LEFT", "script-message dp-click-left"),
+            ("MBTN_RIGHT", "script-message dp-click-right"),
+            ("MBTN_LEFT_DBL", "script-message dp-double-left"),
+            ("MBTN_RIGHT_DBL", "script-message dp-double-right"),
             ("MBTN_BACK", "script-message dp-prev"),
             ("MBTN_FORWARD", "script-message dp-next"),
-            ("MBTN_MID", "cycle pause"),
+            ("MBTN_MID", "script-message dp-click-middle"),
+            ("MBTN_MID_DBL", "script-message dp-double-middle"),
+            ("WHEEL_UP", "script-message dp-wheel-up"),
+            ("WHEEL_DOWN", "script-message dp-wheel-down"),
             ("PGDWN", "script-message dp-next"),
             ("PGUP", "script-message dp-prev"),
             ("s", "ignore"),
@@ -196,7 +214,7 @@ impl Player {
             #[cfg(windows)]
             last_rect: [0; 4],
             #[cfg(windows)]
-            cut: None,
+            cut: Default::default(),
             #[cfg(not(windows))]
             video,
             events: rx,
@@ -257,8 +275,13 @@ impl Player {
     }
 
     pub fn set_volume(&self, v: f64) {
-        let _ = self.inner.command(&["set", "volume", &format!("{:.0}", v.clamp(0.0, 130.0))]);
+        let _ = self.inner.command(&["set", "volume", &format!("{:.1}", v.clamp(0.0, 130.0))]);
         let _ = self.inner.command(&["set", "mute", "no"]);
+    }
+
+    /// A short note over the picture, as VLC shows for the volume or a jump.
+    pub fn show_text(&self, text: &str) {
+        let _ = self.inner.command(&["show-text", text, "1000"]);
     }
 
     pub fn sub_tracks(&self) -> Vec<SubTrack> {
@@ -334,20 +357,21 @@ impl Player {
         let _ = rect;
     }
 
-    /// Let the app draw over the playing video: cut a hole, a physical-pixel rect in the window like `set_rect`'s,
-    /// out of it, or None to close it. The video goes on around the hole, where hiding it altogether (as for a
+    /// Let the app draw over the playing video: cut holes, physical-pixel rects in the window like `set_rect`'s,
+    /// out of it; none closes them. The video goes on around a hole, where hiding it altogether (as for a
     /// menu) would blank it. Call after `set_rect`. (Linux: the video is part of the UI, nothing to cut.)
-    pub fn set_cutout(&mut self, hole: Option<[i32; 4]>) {
+    pub fn set_cutouts(&mut self, holes: &[[i32; 4]]) {
         #[cfg(windows)]
         {
-            let want = hole.filter(|_| self.visible).and_then(|h| hole_in(self.last_rect, h)).map(|rel| (rel, [self.last_rect[2], self.last_rect[3]]));
-            if want != self.cut {
-                win::cut_hole(self.child, want.map_or([0, 0], |w| w.1), want.map(|w| w.0));
-                self.cut = want;
+            let rel: Vec<_> = holes.iter().filter(|_| self.visible).filter_map(|&h| hole_in(self.last_rect, h)).collect();
+            let size = if rel.is_empty() { [0, 0] } else { [self.last_rect[2], self.last_rect[3]] };
+            if (&rel, size) != (&self.cut.0, self.cut.1) {
+                win::cut_holes(self.child, size, &rel);
+                self.cut = (rel, size);
             }
         }
         #[cfg(not(windows))]
-        let _ = hole;
+        let _ = holes;
     }
 }
 
@@ -421,6 +445,14 @@ fn event_loop(inner: Arc<Inner>, tx: mpsc::Sender<PlayerEvent>, shared: Arc<Shar
                         "dp-next" => Some(PlayerEvent::Next),
                         "dp-prev" => Some(PlayerEvent::Prev),
                         "dp-fullscreen" => Some(PlayerEvent::Fullscreen),
+                        "dp-wheel-up" => Some(PlayerEvent::Wheel(1)),
+                        "dp-wheel-down" => Some(PlayerEvent::Wheel(-1)),
+                        "dp-click-left" => Some(PlayerEvent::Mouse(MouseButton::Left, false)),
+                        "dp-click-middle" => Some(PlayerEvent::Mouse(MouseButton::Middle, false)),
+                        "dp-click-right" => Some(PlayerEvent::Mouse(MouseButton::Right, false)),
+                        "dp-double-left" => Some(PlayerEvent::Mouse(MouseButton::Left, true)),
+                        "dp-double-middle" => Some(PlayerEvent::Mouse(MouseButton::Middle, true)),
+                        "dp-double-right" => Some(PlayerEvent::Mouse(MouseButton::Right, true)),
                         _ => None,
                     }
                 } else {

@@ -184,6 +184,31 @@ struct Viewer {
     thumb_requested: bool,
 }
 
+/// The video controls while they lie over a fullscreen video.
+struct Controls {
+    /// When the mouse last moved.
+    moved: Instant,
+    /// Where they were drawn last frame.
+    rect: Option<Rect>,
+    /// A menu of theirs is open.
+    held: bool,
+    /// Pointer position on the screen.
+    #[cfg(windows)]
+    cursor: [i32; 2],
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            moved: Instant::now(),
+            rect: None,
+            held: false,
+            #[cfg(windows)]
+            cursor: [0; 2],
+        }
+    }
+}
+
 #[derive(Clone)]
 enum MoveTarget {
     To(Option<String>),
@@ -366,6 +391,7 @@ pub struct App {
     // viewer
     viewer: Option<Viewer>,
     fullscreen: bool,
+    controls: Controls,
     player: Option<Player>,
     player_error: Option<String>,
     last_play_check: Instant,
@@ -462,6 +488,7 @@ impl App {
             max_texture,
             viewer: None,
             fullscreen: false,
+            controls: Controls::default(),
             player: None,
             player_error: None,
             last_play_check: Instant::now(),
