@@ -29,6 +29,7 @@ use crate::vault::Vault;
 
 mod album;
 mod albums;
+mod context_menu;
 mod auth;
 mod data;
 mod details;
@@ -180,6 +181,12 @@ struct Viewer {
     item: Item,
     content: Content,
     delete_armed: Option<Instant>,
+    /// A video that is shown but not started: its frame with a play sign, browsed past like a photo.
+    poster: bool,
+    /// The poster isn't where playing begins: jump there when it starts.
+    play_from: Option<f64>,
+    /// When it was started from the poster.
+    started: Option<Instant>,
     loaded_at: Option<Instant>,
     thumb_requested: bool,
 }
@@ -392,6 +399,8 @@ pub struct App {
     viewer: Option<Viewer>,
     fullscreen: bool,
     controls: Controls,
+    /// Open by a right click on the viewed media.
+    menu: Option<context_menu::ContextMenu>,
     player: Option<Player>,
     player_error: Option<String>,
     last_play_check: Instant,
@@ -489,6 +498,7 @@ impl App {
             viewer: None,
             fullscreen: false,
             controls: Controls::default(),
+            menu: None,
             player: None,
             player_error: None,
             last_play_check: Instant::now(),

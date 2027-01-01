@@ -2,15 +2,47 @@
 
 use super::seek_preview::{self, SeekHover};
 use super::*;
-use crate::player::MouseButton;
+use crate::player::{MouseButton, VideoKey};
 use crate::subs;
 
 /// How far a double click on the video jumps, in seconds.
 const DOUBLE_CLICK_SEEK: f64 = 10.0;
+/// The share of the video's width, from either edge, where a double click jumps; between them is the middle.
+const SIDE_AREA: f64 = 0.38;
+/// Where in a video not watched yet its poster is taken, in seconds: the very start is often black.
+const POSTER_AT: u32 = 2;
 /// How much one notch of the wheel changes the volume, in percent.
 const WHEEL_VOLUME: f64 = 5.0;
 /// How long the fullscreen controls stay after the mouse stops.
 const CONTROLS_LINGER: Duration = Duration::from_millis(2500);
+
+/// A mouse click on the viewed media.
+#[derive(Clone, Copy)]
+struct Click {
+    button: MouseButton,
+    double: bool,
+    /// How far across the viewing area, 0 to 1.
+    share: f64,
+    /// Where in the window, for the menu.
+    at: egui::Pos2,
+}
+
+/// The clicks egui saw on the media this frame.
+fn collect_clicks(resp: &egui::Response, out: &mut Vec<Click>) {
+    let Some(at) = resp.interact_pointer_pos() else { return };
+    let share = ((at.x - resp.rect.left()) / resp.rect.width()) as f64;
+    // egui counts on past two: on the sides further quick clicks keep jumping, in the middle they don't
+    // flip fullscreen back.
+    let side = !(SIDE_AREA..=1.0 - SIDE_AREA).contains(&share);
+    for (b, button) in [(PointerButton::Primary, MouseButton::Left), (PointerButton::Secondary, MouseButton::Right), (PointerButton::Middle, MouseButton::Middle)] {
+        if resp.clicked_by(b) {
+            out.push(Click { button, double: false, share, at });
+        }
+        if resp.double_clicked_by(b) || (side && resp.triple_clicked_by(b)) {
+            out.push(Click { button, double: true, share, at });
+        }
+    }
+}
 
 impl App {
     pub(super) fn poll_player(&mut self, ctx: &egui::Context) {
@@ -22,15 +54,37 @@ impl App {
         }
         for e in events {
             match e {
-                PlayerEvent::Close => self.close_viewer(ctx),
+                PlayerEvent::Close => {
+                    if self.menu.take().is_none() {
+                        self.back(ctx);
+                    }
+                }
+                PlayerEvent::Key(key) => self.video_key(key),
                 PlayerEvent::Next => self.step(1),
                 PlayerEvent::Prev => self.step(-1),
                 PlayerEvent::Fullscreen => self.toggle_fullscreen(ctx),
-                PlayerEvent::Mouse(button, double) => self.video_mouse(ctx, button, double),
+                PlayerEvent::Mouse(button, double) => {
+                    // mpv sends these on Windows only, where its window knows where the pointer is.
+                    #[cfg(windows)]
+                    let share = self.player.as_ref().map_or(0.5, |p| p.pointer_share());
+                    #[cfg(not(windows))]
+                    let share = 0.5;
+                    #[cfg(windows)]
+                    let at = self.player.as_ref().map_or(egui::Pos2::ZERO, |p| {
+                        let [x, y] = p.pointer();
+                        pos2(x as f32, y as f32) / ctx.pixels_per_point()
+                    });
+                    #[cfg(not(windows))]
+                    let at = egui::Pos2::ZERO;
+                    self.video_mouse(ctx, Click { button, double, share, at });
+                }
                 PlayerEvent::Wheel(notches) => self.video_wheel(notches as f64),
                 PlayerEvent::FileLoaded => {
                     if let Some(v) = &mut self.viewer {
                         v.loaded_at = Some(Instant::now());
+                        if let (true, Some(p)) = (v.poster && matches!(v.content, Content::Mpv), &self.player) {
+                            p.show_play_sign();
+                        }
                         // The first added file is shown; the player picks among the video's own tracks.
                         if let (Content::Mpv, Some(p)) = (&v.content, &self.player) {
                             for (i, s) in v.item.subs.iter().enumerate() {
@@ -105,7 +159,8 @@ impl App {
         let Some(v) = &self.viewer else { return };
         // Right after loading the player may not be at the start position yet.
         let settled = v.loaded_at.is_some_and(|t| t.elapsed() > Duration::from_secs(2));
-        if v.item.kind != Kind::Video || !matches!(v.content, Content::Mpv) || !settled || self.video.duration <= 0.0 {
+        // A poster isn't watching.
+        if v.poster || v.item.kind != Kind::Video || !matches!(v.content, Content::Mpv) || !settled || self.video.duration <= 0.0 {
             return;
         }
         let Some(sess) = self.shared.session() else { return };
@@ -126,6 +181,9 @@ impl App {
             item: self.items[idx].clone(),
             content: Content::Loading,
             delete_armed: None,
+            poster: false,
+            play_from: None,
+            started: None,
             loaded_at: None,
             thumb_requested: false,
         });
@@ -137,6 +195,7 @@ impl App {
             p.stop();
             p.set_rect(None);
         }
+        self.menu = None;
         self.seek_drag = None;
         self.video.pos = 0.0;
         self.video.duration = 0.0;
@@ -165,16 +224,21 @@ impl App {
             }
         }
         let Some(v) = &mut self.viewer else { return };
-        let start = v.item.resume.map(|r| r.pos);
+        let resume = v.item.resume.map(|r| r.pos);
+        let poster = v.poster && v.item.kind == Kind::Video;
+        v.poster = poster;
+        v.started = None;
+        v.play_from = (poster && resume.is_none()).then_some(0.0);
+        let start = resume.or_else(|| poster.then_some(POSTER_AT));
         v.content = match (&self.player, &self.player_error) {
-            (Some(p), _) => match p.load(&v.item.id, start) {
+            (Some(p), _) => match p.load(&v.item.id, start, poster) {
                 Ok(()) => Content::Mpv,
                 Err(e) => Content::Failed(format!("{e:#}")),
             },
             (None, Some(err)) => Content::Failed(format!("Player unavailable: {err}")),
             (None, None) => Content::Failed("Player unavailable.".into()),
         };
-        if let (Some(s), Content::Mpv) = (start, &v.content) {
+        if let (Some(s), Content::Mpv, false) = (resume, &v.content, poster) {
             self.toast(format!("Continuing at {}", fmt_time(s as f64)));
         }
     }
@@ -196,8 +260,71 @@ impl App {
         }
     }
 
+    /// Whether a video is playing (or paused) in its player, not just shown as a poster.
+    fn in_player(&self) -> bool {
+        self.viewer.as_ref().is_some_and(|v| v.item.kind == Kind::Video && !v.poster && matches!(v.content, Content::Mpv))
+    }
+
+    /// Esc, or the back button: from fullscreen to the window, from the player to the video's poster, from
+    /// there (or a photo) to the gallery.
+    pub(super) fn back(&mut self, ctx: &egui::Context) {
+        if self.fullscreen {
+            return self.toggle_fullscreen(ctx);
+        }
+        if !self.in_player() {
+            return self.close_viewer(ctx);
+        }
+        self.save_position();
+        self.shared.bump_index();
+        if let (Some(v), Some(p)) = (&mut self.viewer, &self.player) {
+            v.poster = true;
+            v.play_from = None;
+            p.set_paused(true);
+            p.show_play_sign();
+        }
+    }
+
+    /// Start the video shown as a poster.
+    pub(super) fn play_poster(&mut self) {
+        let (Some(v), Some(p)) = (&mut self.viewer, &self.player) else { return };
+        if !v.poster || !matches!(v.content, Content::Mpv) {
+            return;
+        }
+        v.poster = false;
+        v.started = Some(Instant::now());
+        v.loaded_at = Some(Instant::now()); // the position settles again
+        p.clear_text();
+        match v.play_from.take() {
+            Some(at) => p.seek(at),
+            // Left at the very end: again from the start.
+            None if self.video.duration > 0.0 && self.video.pos >= self.video.duration - 0.25 => p.seek(0.0),
+            None => {}
+        }
+        p.set_paused(false);
+    }
+
+    /// Space and the arrows, pressed in mpv's window.
+    fn video_key(&mut self, key: VideoKey) {
+        let poster = self.viewer.as_ref().is_some_and(|v| v.poster);
+        match (key, poster) {
+            (VideoKey::Space, true) => self.play_poster(),
+            (VideoKey::Left, true) => self.step(-1),
+            (VideoKey::Right, true) => self.step(1),
+            _ => {
+                let Some(p) = &self.player else { return };
+                match key {
+                    VideoKey::Space => p.toggle_pause(),
+                    VideoKey::Left => p.seek_by(-5.0),
+                    VideoKey::Right => p.seek_by(5.0),
+                }
+            }
+        }
+    }
+
     pub(super) fn step(&mut self, d: i32) {
         self.save_position();
+        // From the player to the next video in the player; from a photo or a poster to a poster.
+        let playing = self.in_player();
         let n = self.view.len() as i32;
         let Some(v) = &mut self.viewer else { return };
         if n == 0 {
@@ -206,6 +333,7 @@ impl App {
         let pos = (v.pos as i32 + d).rem_euclid(n) as usize;
         v.pos = pos;
         v.item = self.items[self.view[pos]].clone();
+        v.poster = !playing;
         self.load_current();
     }
 
@@ -215,35 +343,69 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
     }
 
-    /// A mouse button on what mpv shows. The second click of a double click comes as a single one
-    /// too, first, so a double middle click leaves pause as it was.
-    fn video_mouse(&mut self, ctx: &egui::Context, button: MouseButton, double: bool) {
+    /// A click on the photo or video. A right click opens the menu. With the left button: on a video a double
+    /// click on either side jumps and a click in the middle pauses; on a photo a click on either side turns to
+    /// the previous or next one; a double click in the middle is fullscreen. The second click of a double
+    /// click comes as a single one too, first, so a double click leaves pause as it was.
+    fn video_mouse(&mut self, ctx: &egui::Context, click: Click) {
+        let Click { button, double, share, at } = click;
         let Some(kind) = self.viewer.as_ref().map(|v| v.item.kind) else { return };
-        // A photo egui can't read is shown by mpv: it is clicked through like any photo.
-        if kind == Kind::Image && button != MouseButton::Middle {
+        if button == MouseButton::Right {
             if !double {
-                self.step(if button == MouseButton::Left { -1 } else { 1 });
+                self.open_context_menu(at);
+            }
+            return;
+        }
+        // A click beside the open menu only closes it.
+        if self.menu.take().is_some() {
+            return;
+        }
+        let side = if share < SIDE_AREA {
+            Some(-1)
+        } else if share > 1.0 - SIDE_AREA {
+            Some(1)
+        } else {
+            None
+        };
+        // A poster is clicked through like a photo; the middle starts it.
+        if self.viewer.as_ref().is_some_and(|v| v.poster) {
+            match (button, side, double) {
+                (MouseButton::Left, Some(d), false) => self.step(d),
+                (MouseButton::Left, None, false) => self.play_poster(),
+                _ => {}
+            }
+            return;
+        }
+        // The rest of a double click that started the video.
+        if side.is_none() && self.viewer.as_ref().and_then(|v| v.started).is_some_and(|t| t.elapsed() < Duration::from_millis(800)) {
+            return;
+        }
+        if kind == Kind::Image {
+            match (button, side, double) {
+                (MouseButton::Left, Some(d), false) => self.step(d),
+                (MouseButton::Left, None, true) => self.toggle_fullscreen(ctx),
+                _ => {}
             }
             return;
         }
         let Some(p) = &self.player else { return };
-        match (button, double) {
-            (MouseButton::Left, true) => {
-                p.seek_by(-DOUBLE_CLICK_SEEK);
-                p.show_text(&format!("-{DOUBLE_CLICK_SEEK} s"));
+        match (button, side, double) {
+            (MouseButton::Left, Some(d), true) => {
+                let secs = DOUBLE_CLICK_SEEK * d as f64;
+                p.seek_by(secs);
+                p.show_jump(secs);
             }
-            (MouseButton::Right, true) => {
-                p.seek_by(DOUBLE_CLICK_SEEK);
-                p.show_text(&format!("+{DOUBLE_CLICK_SEEK} s"));
-            }
-            (MouseButton::Middle, false) => p.toggle_pause(),
-            (MouseButton::Middle, true) => self.toggle_fullscreen(ctx),
-            (MouseButton::Left | MouseButton::Right, false) => {}
+            (MouseButton::Left, None, false) | (MouseButton::Middle, _, false) => p.toggle_pause(),
+            (MouseButton::Left, None, true) => self.toggle_fullscreen(ctx),
+            _ => {}
         }
     }
 
     /// The wheel over the video turns the volume up and down; `notches` may be a fraction (touchpads).
     fn video_wheel(&mut self, notches: f64) {
+        if self.viewer.as_ref().is_some_and(|v| v.poster) {
+            return;
+        }
         let Some(p) = &self.player else { return };
         self.video.volume = (self.video.volume + notches * WHEEL_VOLUME).clamp(0.0, 130.0);
         p.set_volume(self.video.volume);
@@ -284,6 +446,7 @@ impl App {
         }
         let pos = pos.min(self.view.len() - 1);
         if let Some(v) = &mut self.viewer {
+            v.poster = v.poster || v.item.kind != Kind::Video;
             v.pos = pos;
             v.item = self.items[self.view[pos]].clone();
         }
@@ -382,6 +545,9 @@ impl App {
         let armed = v.delete_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
         let item_album = Self::album_of(&self.album_ids, &v.item).map(str::to_string);
         let is_video = matches!(v.content, Content::Mpv);
+        // The controls belong to a playing video, not to a poster.
+        let poster = v.poster;
+        let controls = is_video && !poster;
         let dims = v.item.media.as_ref().and_then(|m| m.describe()).map(|d| format!("{d}  ·  ")).unwrap_or_default();
         let (name, meta) = (v.item.name.clone(), format!("{dims}{}  ·  {} of {}", fmt_size(v.item.size), v.pos + 1, self.view.len()));
         let item_tags = v.item.tags.clone();
@@ -445,9 +611,9 @@ impl App {
 
         // Under the video in the window; over it in fullscreen, so the picture has the whole screen.
         let mut seek_hover = None;
-        let overlay = is_video && self.fullscreen && self.controls_shown(ctx);
+        let overlay = controls && self.fullscreen && self.controls_shown(ctx);
         self.controls.rect = None;
-        if is_video && (!self.fullscreen || overlay) {
+        if controls && (!self.fullscreen || overlay) {
             let frame = bar_frame().fill(Color32::BLACK);
             let mut held = false;
             let mut bar = |ui: &mut egui::Ui| {
@@ -477,9 +643,8 @@ impl App {
 
         let ppp = ctx.pixels_per_point();
         let mut video_rect: Option<[i32; 4]> = None;
-        // Filled on Linux only; on Windows mpv reports the clicks.
-        #[cfg_attr(windows, allow(unused_mut))]
-        let mut mouse: Vec<(MouseButton, bool)> = Vec::new();
+        // What egui saw clicked. (Over the video on Windows, mpv reports the clicks instead.)
+        let mut mouse: Vec<Click> = Vec::new();
         #[cfg_attr(windows, allow(unused_mut))]
         let mut wheel = 0.0;
         egui::CentralPanel::default().frame(Frame::default().fill(Color32::BLACK)).show(ctx, |ui| {
@@ -496,12 +661,7 @@ impl App {
                     let r = Rect::from_center_size(rect.center(), natural * scale);
                     let resp = ui.allocate_rect(rect, Sense::click());
                     ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(v.loaded_at.map_or(1.0, |t| fade_since(ctx, t, 0.18))));
-                    // Left click = previous, right click = next.
-                    if resp.clicked() {
-                        action = Some(Action::Step(-1));
-                    } else if resp.secondary_clicked() {
-                        action = Some(Action::Step(1));
-                    }
+                    collect_clicks(&resp, &mut mouse);
                 }
                 Content::Mpv => {
                     video_rect = Some([
@@ -515,22 +675,14 @@ impl App {
                     if let Some(p) = &self.player {
                         ui.painter().add(p.shape(rect));
                         let resp = ui.allocate_rect(rect, Sense::click());
-                        for (b, button) in [(PointerButton::Primary, MouseButton::Left), (PointerButton::Secondary, MouseButton::Right), (PointerButton::Middle, MouseButton::Middle)] {
-                            if resp.clicked_by(b) {
-                                mouse.push((button, false));
-                            }
-                            // egui counts on past two: further quick clicks keep seeking, but don't flip fullscreen back.
-                            if resp.double_clicked_by(b) || (button != MouseButton::Middle && resp.triple_clicked_by(b)) {
-                                mouse.push((button, true));
-                            }
-                        }
+                        collect_clicks(&resp, &mut mouse);
                         if resp.hovered() {
                             // egui gives points; a notch of a mouse wheel is this many.
                             let notch = ui.ctx().options(|o| o.line_scroll_speed);
                             wheel = (ui.input(|i| i.raw_scroll_delta.y) / notch) as f64;
                         }
                         // Out of the way along with the controls.
-                        if self.fullscreen && !overlay && resp.hovered() {
+                        if self.fullscreen && !poster && !overlay && self.menu.is_none() && resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
                         }
                     }
@@ -538,16 +690,18 @@ impl App {
                 Content::Failed(msg) => {
                     let resp = ui.allocate_rect(rect, Sense::click());
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), MUTED);
-                    if resp.clicked() {
-                        action = Some(Action::Step(-1));
-                    } else if resp.secondary_clicked() {
-                        action = Some(Action::Step(1));
-                    }
+                    collect_clicks(&resp, &mut mouse);
                 }
             }
         });
-        // The card over the seek bar lies over the video as well, and so do the fullscreen controls.
+        for click in mouse {
+            self.video_mouse(ctx, click);
+        }
+        let (picked, menu_rect) = self.ui_context_menu(ctx);
+        action = picked.or(action);
+        // The card over the seek bar lies over the video as well, and so do the menu and the fullscreen controls.
         let mut holes: Vec<[i32; 4]> = self.controls.rect.map(|r| seek_preview::physical(r, ppp)).into_iter().collect();
+        holes.extend(menu_rect.map(|r| seek_preview::physical(r, ppp)));
         if let Some(h) = seek_hover {
             holes.push(seek_preview::physical(self.ui_seek_preview(ctx, h).expand(1.0), ppp));
         }
@@ -560,15 +714,18 @@ impl App {
         }
 
         if !ctx.wants_keyboard_input() && self.dialog.is_none() && self.details.is_none() && self.settings.is_none() {
-            let player = self.player.as_ref().filter(|_| is_video);
+            let player = self.player.as_ref().filter(|_| controls);
+            let mut play = false;
             ctx.input(|i| {
                 if i.pointer.button_pressed(PointerButton::Extra1) {
                     action = Some(Action::Step(-1));
                 } else if i.pointer.button_pressed(PointerButton::Extra2) {
                     action = Some(Action::Step(1));
                 }
-                if i.key_pressed(Key::Escape) {
-                    action = Some(if self.fullscreen { Action::ToggleFullscreen } else { Action::Close });
+                if i.key_pressed(Key::Escape) && self.menu.is_some() {
+                    self.menu = None;
+                } else if i.key_pressed(Key::Escape) {
+                    action = Some(Action::Close);
                 } else if i.key_pressed(Key::PageUp) {
                     action = Some(Action::Step(-1));
                 } else if i.key_pressed(Key::PageDown) {
@@ -599,19 +756,20 @@ impl App {
                     action = Some(Action::Step(-1));
                 } else if i.key_pressed(Key::ArrowRight) {
                     action = Some(Action::Step(1));
+                } else if poster && (i.key_pressed(Key::Space) || i.key_pressed(Key::K) || i.key_pressed(Key::Enter)) {
+                    play = true;
                 }
             });
+            if play {
+                self.play_poster();
+            }
         }
 
         if wheel != 0.0 {
             self.video_wheel(wheel);
         }
-        for (button, double) in mouse {
-            self.video_mouse(ctx, button, double);
-        }
-
         match action {
-            Some(Action::Close) => self.close_viewer(ctx),
+            Some(Action::Close) => self.back(ctx),
             Some(Action::Step(d)) => self.step(d),
             Some(Action::ToggleFullscreen) => self.toggle_fullscreen(ctx),
             Some(Action::Delete) => {

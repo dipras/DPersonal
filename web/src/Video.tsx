@@ -38,8 +38,8 @@ export const seekBy = (v: HTMLVideoElement, d: number) => {
 };
 
 /** The picture only; the controls are drawn by the viewer. Reconnects at the same position after a dropped connection. */
-export function VideoSlide({ item, albumId, localSrc, subs, sub, onVideo, onError }: {
-  item: Item; albumId: string; /** where the copy on this phone is, if it is played from there */ localSrc?: string;
+export function VideoSlide({ item, albumId, localSrc, poster, subs, sub, onVideo, onError }: {
+  item: Item; albumId: string; /** shown, not started */ poster?: boolean; /** where the copy on this phone is, if it is played from there */ localSrc?: string;
   subs: Sub[]; sub: string | null; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
 }) {
   const box = useRef<HTMLVideoElement | null>(null);
@@ -51,6 +51,8 @@ export function VideoSlide({ item, albumId, localSrc, subs, sub, onVideo, onErro
   const [waiting, setWaiting] = useState(false);
   const errors = useRef(0);
   const played = useRef(false);
+  /** The poster's frame isn't where playing begins. */
+  const fromStart = useRef(false);
   const timer = useRef<number>();
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
@@ -69,7 +71,7 @@ export function VideoSlide({ item, albumId, localSrc, subs, sub, onVideo, onErro
     return () => { document.removeEventListener('visibilitychange', hidden); save(); };
   }, [save]);
   const moved = (v: HTMLVideoElement) => {
-    if (!(v.currentTime > 0) || !Number.isFinite(v.duration)) return;
+    if (poster || !(v.currentTime > 0) || !Number.isFinite(v.duration)) return; // a poster isn't watching
     positions.set(item.id, v.currentTime);
     if (item.resume !== undefined) item.resume = v.currentTime;
     const l = last.current;
@@ -131,14 +133,18 @@ export function VideoSlide({ item, albumId, localSrc, subs, sub, onVideo, onErro
   if (failed) return <LoadFailed text={format ? "This browser can't play this video. Open it on the laptop." : item.local ? "This phone can't play this saved video." : undefined} onRetry={() => { errors.current = 0; retry(); }} />;
   return (
     <>
-      <video key={attempt + ':' + (q ?? 0)} ref={attach} className="media" playsInline autoPlay src={q === null ? localSrc ?? mediaUrl(item.id) : undefined}
+      <video key={attempt + ':' + (q ?? 0)} ref={attach} className="media" playsInline autoPlay={!poster} src={q === null ? localSrc ?? mediaUrl(item.id) : undefined}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           v.volume = volume;
           const at = (item.resume !== undefined && !played.current ? item.resume : positions.get(item.id)) ?? 0;
+          fromStart.current = false;
           if (at > 1 && at < v.duration - 3) v.currentTime = at;
+          // The very start is often black.
+          else if (poster && v.duration > 3) { v.currentTime = 2; fromStart.current = true; }
           if (!v.videoWidth) toast("This browser can't show this video's picture. Open it on the laptop.");
         }}
+        onPlay={(e) => { if (fromStart.current) { fromStart.current = false; e.currentTarget.currentTime = 0; } }}
         onPlaying={() => { played.current = true; errors.current = 0; }}
         onTimeUpdate={(e) => moved(e.currentTarget)}
         onPause={save}

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { mediaUrl, thumbUrl, type Item } from './api';
 import { formatSize, mediaInfo } from './filters';
-import { IconBack, IconChevron, IconFullscreen, IconMore } from './icons';
+import { IconBack, IconChevron, IconFullscreen, IconMore, IconPlay } from './icons';
 import { itemMenu } from './edit';
+import { ContextMenu } from './ContextMenu';
 import { closeModal } from './modal';
 import { useLocalThumb, useLocalUrl } from './offline';
 import { LoadFailed, VideoControls, VideoSlide, controlsHeld, nudgeVolume, seekBy, togglePlay, useSubs, type SubState } from './Video';
@@ -15,8 +16,11 @@ interface Pt { x: number; y: number }
 type Mode = 'none' | 'swipe' | 'dismiss' | 'pan' | 'pinch';
 
 const GAP = 16, SLIDE_MS = 240, DOUBLE_MS = 280, LONG_MS = 450;
+/** The share of the width, from either edge, that counts as the left or right side. */
+const SIDE_AREA = 0.38;
 /** Mouse on a video: the time for a double click, and how long the controls stay after the mouse stops. */
 const DBL_CLICK_MS = 400, IDLE_MS = 2500;
+const withMouse = () => matchMedia('(pointer: fine)').matches;
 const doc = document as Document & { webkitFullscreenElement?: Element };
 const orientation = () => screen.orientation as (ScreenOrientation & { lock?: (o: string) => Promise<void> }) | undefined;
 const exitFullscreen = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
@@ -30,10 +34,15 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
   const [full, setFull] = useState(() => !!document.fullscreenElement);
   const [osd, setOsd] = useState<{ text: string; n: number } | null>(null);
   const [moved, setMoved] = useState(0);
-  const mouse = useRef({ used: false, x: -1, y: -1, at: 0, button: -1, clicked: 0 });
+  const [menu, setMenu] = useState<Pt | null>(null);
+  // With a mouse, a video reached by browsing is shown, not played: its frame with a play button.
+  const [poster, setPoster] = useState(false);
+  const started = useRef(0);
+  const mouse = useRef({ used: false, x: -1, y: -1, at: 0, area: '', clicked: 0 });
   const index = Math.min(rawIndex, items.length - 1);
   const item = items[index];
   const isVideo = item.kind === 'video' && item.playable;
+  const onPoster = isVideo && poster;
   const subs = useSubs(isVideo ? item : null);
 
   const root = useRef<HTMLDivElement>(null);
@@ -64,6 +73,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
 
   // A new item is in the middle: the strip starts from zero again, before anything is painted.
   useLayoutEffect(() => {
+    setMenu(null);
     z.current = { s: 1, x: 0, y: 0 };
     g.current.busy = false; g.current.mode = 'none';
     setTrack(0, 0, false); applyZoom();
@@ -78,8 +88,24 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
     if (!items[index + d]) { setTrack(0, 0, true); return; }
     gg.busy = true;
     setTrack(-d * (window.innerWidth + GAP), 0, true);
-    timers.current.slide = window.setTimeout(() => setIndex(index + d), SLIDE_MS);
-  }, [items, index]);
+    // From the player to the next video in the player; from a photo or a poster to a poster.
+    const playing = isVideo && !poster;
+    timers.current.slide = window.setTimeout(() => { setPoster(!playing && withMouse()); setIndex(index + d); }, SLIDE_MS);
+  }, [items, index, isVideo, poster]);
+
+  const play = () => {
+    if (!video) return;
+    started.current = Date.now();
+    setPoster(false);
+    video.play().catch(() => {});
+  };
+  /** Esc and the back button: from a playing video to its poster first. */
+  const back = () => {
+    if (!isVideo || poster || !video || !withMouse()) { onClose(); return; }
+    exitFullscreen();
+    video.pause();
+    setPoster(true); setBar(true);
+  };
 
   useEffect(() => {
     document.body.classList.add('no-scroll');
@@ -122,33 +148,44 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
     timers.current.skip = window.setTimeout(() => setSkip(null), 700);
   };
 
-  // ---- mouse on a video, as on the laptop (and VLC): double right / left click skips 10 s, middle click pauses,
-  // a double middle click is fullscreen, the wheel is the volume. The controls come when the mouse moves.
-  const mouseClick = (button: number) => {
+  // ---- mouse on a video, as on the laptop: a double click on the left or right skips 10 s; in the middle a
+  // click pauses and a double click is fullscreen. The wheel is the volume. The controls come when the mouse moves.
+  const areaAt = (x: number) => { const share = x / window.innerWidth; return share < SIDE_AREA ? 'l' : share > 1 - SIDE_AREA ? 'r' : 'c'; };
+  const mouseClick = (x: number) => {
     if (!video) return;
-    const m = mouse.current, now = Date.now();
-    const again = button === m.button && now - m.clicked < DBL_CLICK_MS;
-    m.button = button; m.clicked = now;
-    if (button === 1) {
+    const m = mouse.current, now = Date.now(), area = areaAt(x);
+    if (onPoster) { // clicked through like a photo; the middle starts it
+      if (area === 'c') play(); else go(area === 'l' ? -1 : 1);
+      return;
+    }
+    if (area === 'c' && now - started.current < DBL_CLICK_MS) return; // the rest of a double click that started it
+    const again = area === m.area && now - m.clicked < DBL_CLICK_MS;
+    m.area = area; m.clicked = now;
+    if (area === 'c') {
       togglePlay(video); // twice for a double click, which leaves it as it was
       if (again) { m.clicked = 0; toggleFullscreen(); }
-    } else if (again && (button === 0 || button === 2)) skipBy(button === 0 ? 'l' : 'r');
+    } else if (again) skipBy(area);
+  };
+  /** Right click with a mouse. (A finger held down has its own menu.) */
+  const contextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    if (matchMedia('(pointer: fine)').matches && item.playable) setMenu({ x: e.clientX, y: e.clientY });
   };
   const hover = (e: React.PointerEvent) => {
     const m = mouse.current;
-    if (e.pointerType !== 'mouse' || !isVideo || (e.clientX === m.x && e.clientY === m.y)) return;
+    if (e.pointerType !== 'mouse' || !isVideo || poster || (e.clientX === m.x && e.clientY === m.y)) return;
     m.used = true; m.x = e.clientX; m.y = e.clientY;
     setBar(true);
     if (Date.now() - m.at > 200) { m.at = Date.now(); setMoved((n) => n + 1); }
   };
   // Resting mouse: the controls go. In a window they stay while paused.
   useEffect(() => {
-    if (!bar || !video || !isVideo || !mouse.current.used) return;
+    if (!bar || !video || !isVideo || poster || !mouse.current.used) return;
     const t = window.setTimeout(() => { if ((full || !video.paused) && !controlsHeld()) setBar(false); }, IDLE_MS);
     return () => window.clearTimeout(t);
-  }, [bar, moved, full, video, isVideo]);
+  }, [bar, moved, full, video, isVideo, poster]);
   const wheel = (e: React.WheelEvent) => {
-    if (!isVideo || !video || e.ctrlKey || !e.deltaY) return;
+    if (!isVideo || poster || !video || e.ctrlKey || !e.deltaY) return;
     // One notch is about 100 px, or 3 lines; a touchpad sends smaller steps.
     const notches = Math.max(-1, Math.min(1, -e.deltaY / (e.deltaMode ? 3 : 100)));
     const level = nudgeVolume(video, notches * 0.05);
@@ -162,11 +199,12 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
       const t = e.target as HTMLElement;
       if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.backdrop')) return;
       const inRange = t instanceof HTMLInputElement;
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') { if (menu) setMenu(null); else back(); }
       else if (e.key === 'PageDown') go(1);
       else if (e.key === 'PageUp') go(-1);
-      else if (e.key === 'ArrowRight' && !inRange) { if (video) skipBy('r'); else go(1); }
-      else if (e.key === 'ArrowLeft' && !inRange) { if (video) skipBy('l'); else go(-1); }
+      else if (onPoster && (e.key === 'k' || e.key === 'Enter' || e.key === ' ') && t.tagName !== 'BUTTON') { e.preventDefault(); play(); }
+      else if (e.key === 'ArrowRight' && !inRange) { if (video && !onPoster) skipBy('r'); else go(1); }
+      else if (e.key === 'ArrowLeft' && !inRange) { if (video && !onPoster) skipBy('l'); else go(-1); }
       else if (video && (e.key === 'k' || (e.key === ' ' && t.tagName !== 'BUTTON'))) { e.preventDefault(); togglePlay(video); }
       else if (video && e.key === 'm') video.muted = !video.muted;
       else if (video && e.key === 'c' && subs.subs.length) subs.pick(subs.sub === null ? subs.subs[0].id : null);
@@ -192,8 +230,8 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
   };
 
   const down = (e: React.PointerEvent) => {
-    // On the press, not the release: only that lets a mouse ask for fullscreen.
-    if (e.pointerType === 'mouse' && isVideo && video && e.button !== 0) { mouseClick(e.button); return; }
+    if (menu) { setMenu(null); return; } // a click beside the menu only closes it
+    if (e.pointerType === 'mouse' && isVideo && !poster && video && e.button === 1) { togglePlay(video); return; }
     if (e.button !== 0 || g.current.busy) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     ptrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -267,7 +305,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
     } else if (mode === 'dismiss') {
       if (dy > 120 || (dy > 40 && dy / dt > 0.6)) onClose(); else setTrack(0, 0, true);
     } else if (!gg.moved && dt < 400) {
-      if (e.pointerType === 'mouse' && isVideo && video) mouseClick(0); else tap({ x: e.clientX, y: e.clientY });
+      if (e.pointerType === 'mouse' && isVideo && video) mouseClick(e.clientX); else tap({ x: e.clientX, y: e.clientY }, e.pointerType === 'mouse');
     }
   };
 
@@ -280,10 +318,10 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
     if (z.current.s < 1.05) { z.current = { s: 1, x: 0, y: 0 }; applyZoom(true); }
   };
 
-  const tap = (p: Pt) => {
-    const gg = g.current, now = Date.now(), share = p.x / window.innerWidth;
-    const side = share < 0.38 ? 'l' : share > 0.62 ? 'r' : 'c';
-    // Photo: right side = next, left side = previous. The middle shows the bar, or zooms on a double tap.
+  const tap = (p: Pt, mouseTap: boolean) => {
+    const gg = g.current, now = Date.now(), side = areaAt(p.x);
+    // Photo: right side = next, left side = previous. The middle shows the bar, or zooms on a double tap
+    // (with a mouse, a double click there is fullscreen, as on a video).
     if (item.kind === 'image' && side !== 'c' && z.current.s <= 1.02) {
       window.clearTimeout(timers.current.tap);
       gg.lastTap = 0; gg.chain = 0;
@@ -297,6 +335,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
       if (video) { gg.lastTap = now; gg.chain = now + 600; skipBy(side as 'l' | 'r'); return; }
       gg.lastTap = 0;
       if (item.kind !== 'image' || !item.playable) return;
+      if (mouseTap) { toggleFullscreen(); return; }
       if (z.current.s > 1.02) z.current = { s: 1, x: 0, y: 0 };
       else { const m = rel(p), s = 2.5; z.current = { s, x: m.x * (1 - s), y: m.y * (1 - s) }; clamp(); }
       applyZoom(true);
@@ -320,13 +359,13 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
 
   return (
     <div className={'viewer' + (skip ? ' skipping' : '') + (bar ? ' bar' : '') + (full && !bar && isVideo ? ' nocursor' : '')} ref={root} onPointerMove={hover}>
-      <div className="stage" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onContextMenu={(e) => e.preventDefault()}
+      <div className="stage" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onContextMenu={contextMenu}
         onWheel={wheel} onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); /* no autoscroll */ }}>
         <div className="track" ref={track}>
           {shown.map((i) => (
             <div key={items[i].id} className="slide" style={{ transform: `translateX(calc(${i - index} * (100% + ${GAP}px)))` }} aria-hidden={i !== index}>
               <div className="zoom" ref={i === index ? zoomEl : undefined}>
-                <Slide item={items[i]} albumId={albumId} current={i === index} subs={subs} onVideo={setVideo} onError={onMediaError} />
+                <Slide item={items[i]} albumId={albumId} current={i === index} poster={poster} subs={subs} onVideo={setVideo} onError={onMediaError} />
               </div>
             </div>
           ))}
@@ -335,10 +374,14 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
 
       {skip && <div key={skip.n} className={'skip ' + skip.side}>{skip.side === 'l' ? '−' : '+'}{skip.secs} s</div>}
 
+      {menu && (
+        <ContextMenu at={menu} video={isVideo && !poster ? video : null} onPlay={onPoster ? play : undefined} subs={subs} close={() => setMenu(null)} onFullscreen={toggleFullscreen}
+          onPrev={index > 0 ? () => go(-1) : undefined} onNext={index < items.length - 1 ? () => go(1) : undefined} onMore={more} />
+      )}
       {osd && <div key={osd.n} className="osd">{osd.text}</div>}
 
       <div className={'vbar fade' + (bar ? '' : ' hidden')}>
-        <button className="icon-btn" onClick={onClose} aria-label="Back"><IconBack /></button>
+        <button className="icon-btn" onClick={back} aria-label="Back"><IconBack /></button>
         <div className="title">
           <div className="title-name">{item.name}</div>
           <div className="title-sub">{index + 1} / {items.length}{item.media ? ' · ' + mediaInfo(item.media) : ''}</div>
@@ -349,7 +392,9 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
       {index > 0 && <button className={'navbtn l fade' + (bar ? '' : ' hidden')} onClick={() => go(-1)} aria-label="Previous"><IconChevron dir="l" /></button>}
       {index < items.length - 1 && <button className={'navbtn r fade' + (bar ? '' : ' hidden')} onClick={() => go(1)} aria-label="Next"><IconChevron dir="r" /></button>}
 
-      {isVideo && video && (
+      {onPoster && <button className="vbtn main poster-play" onClick={play} aria-label="Play"><IconPlay /></button>}
+
+      {isVideo && !poster && video && (
         <div className={'vfoot fade' + (bar ? '' : ' hidden')}>
           <VideoControls key={item.id} item={item} v={video} subs={subs} visible={bar} setVisible={setBar} onFullscreen={toggleFullscreen}
             onPrev={index > 0 ? () => go(-1) : undefined} onNext={index < items.length - 1 ? () => go(1) : undefined} />
@@ -359,8 +404,8 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
   );
 }
 
-function Slide({ item, albumId, current, subs, onVideo, onError }: {
-  item: Item; albumId: string; current: boolean; subs: SubState; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
+function Slide({ item, albumId, current, poster, subs, onVideo, onError }: {
+  item: Item; albumId: string; current: boolean; poster: boolean; subs: SubState; onVideo: (v: HTMLVideoElement | null) => void; onError: () => void;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -378,7 +423,7 @@ function Slide({ item, albumId, current, subs, onVideo, onError }: {
           <div>Can't open on phone</div>
         </div>
       ) : item.kind === 'video' ? (
-        current && (!item.local || local) && <VideoSlide item={item} albumId={albumId} localSrc={local ?? undefined} subs={subs.subs} sub={subs.sub} onVideo={onVideo} onError={onError} />
+        current && (!item.local || local) && <VideoSlide item={item} poster={poster} albumId={albumId} localSrc={local ?? undefined} subs={subs.subs} sub={subs.sub} onVideo={onVideo} onError={onError} />
       ) : failed ? <LoadFailed onRetry={() => setFailed(false)} /> : (!item.local || local) && (
         <img className={'media full' + (loaded ? ' in' : '')} src={item.local ? local! : mediaUrl(item.id)} alt={item.name} draggable={false} decoding="async"
           onLoad={() => setLoaded(true)} onError={() => { setFailed(true); if (current) onError(); }} />

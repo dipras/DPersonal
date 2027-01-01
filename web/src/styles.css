@@ -141,6 +141,15 @@ h1 { font-size: 20px; margin: 0; }
 @media (hover: hover) and (pointer: fine) { .vtime-row .pn { display: flex; } .vcenter .vbtn:not(:has(.spinner)) { display: none; } }
 .vtime-row .pn svg { width: 22px; height: 22px; }
 .viewer.nocursor, .viewer.nocursor * { cursor: none; }
+.poster-play { position: absolute; left: 50%; top: 50%; z-index: 2; transform: translate(-50%, -50%); }
+.cmenu { position: fixed; z-index: 4; width: 230px; max-height: calc(100vh - 16px); overflow-y: auto; padding: 6px 0; background: #1b1f27; border: 1px solid #333a46; border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.6); font-size: 14px; }
+.cmenu button.item { display: block; width: 100%; padding: 6px 14px; text-align: left; }
+.cmenu button.item:hover:not(:disabled) { background: rgba(255,255,255,.1); }
+.cmenu button:disabled { opacity: .4; }
+.cmenu button[aria-pressed="true"] { color: #5495fc; font-weight: 700; }
+.cmenu hr { border: 0; border-top: 1px solid #333a46; margin: 6px 0; }
+.cmenu .speeds { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px 14px; }
+.cmenu .speeds button { padding: 2px 6px; }
 .osd { position: absolute; top: calc(64px + var(--sat, 0px)); left: calc(16px + var(--sal)); z-index: 3; font-size: 20px; font-weight: 700; text-shadow: 0 0 4px #000, 0 0 4px #000; pointer-events: none; }
 .vclock { flex: 1; font-size: 14px; font-variant-numeric: tabular-nums; }
 .vclock span { color: #c5cad5; }
@@ -154,7 +163,7 @@ h1 { font-size: 20px; margin: 0; }
 .scrub::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--p), rgba(255,255,255,.35) var(--p)); }
 .scrub::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%; background: #fff; border: 0; }
 .scrub::-moz-range-thumb { width: 18px; height: 18px; border-radius: 50%; background: #fff; border: 0; }
-.skip { position: absolute; top: 0; bottom: 0; width: 38%; z-index: 1; display: flex; align-items: center; justify-content: center; font-size: 20px; font-weight: 700; background: rgba(255,255,255,.12); pointer-events: none; animation: skip .7s ease-out forwards; }
+.skip { position: absolute; top: 0; bottom: 0; width: 38%; z-index: 1; display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: 700; text-shadow: 0 0 6px #000; background: rgba(255,255,255,.12); pointer-events: none; animation: skip .7s ease-out forwards; }
 .skip.l { left: 0; border-radius: 0 50% 50% 0; }
 .skip.r { right: 0; border-radius: 50% 0 0 50%; }
 .skipping .vcenter { opacity: 0; }

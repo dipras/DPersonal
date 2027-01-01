@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::POINT;
-use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF};
+use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, ScreenToClient, SetWindowRgn, RGN_DIFF};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -66,6 +66,14 @@ pub fn cut_holes(child: isize, size: [i32; 2], holes: &[[i32; 4]]) {
 pub fn cursor_pos() -> [i32; 2] {
     let mut p = POINT { x: 0, y: 0 };
     unsafe { GetCursorPos(&mut p) };
+    [p.x, p.y]
+}
+
+/// Where the pointer is, from the window's top-left corner.
+pub fn client_pos(window: isize) -> [i32; 2] {
+    let [x, y] = cursor_pos();
+    let mut p = POINT { x, y };
+    unsafe { ScreenToClient(window as *mut c_void, &mut p) };
     [p.x, p.y]
 }
 

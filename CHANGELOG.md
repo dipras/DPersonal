@@ -1,14 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.9.0
 
 ### Added
 - **Tray icon on Linux.** As on Windows: whether phone access is on, Open DPersonal, Copy phone address, turning phone access on and off, and Quit. KDE shows it as it is; GNOME needs the AppIndicator extension.
+- **A right-click menu on the photo or video you are viewing**: play, previous and next, fullscreen, speed, repeat, subtitles, save, move, details and delete.
+- **Videos are browsed past like photos.** A video you arrive at while browsing is shown as a still with a play button. Back or Esc from the player returns to that still, and once more to the gallery.
 
 ### Changed
-- **Video mouse controls on the laptop work more like VLC.** Double right-click jumps 10 seconds ahead and double left-click 10 seconds back. Middle-click pauses, and a double middle-click enters or leaves fullscreen. A single left or right click on a video no longer changes to another video: use the ‹ › buttons, Page Up / Page Down or the mouse side buttons. Photos are clicked through as before. The mouse wheel on a video changes the volume, and the volume or the jump is shown over the picture for a moment.
+- **New mouse controls on photos and videos.** On a video, double-click the right side to jump 10 seconds ahead or the left side to jump back, click the middle to pause and double-click it for fullscreen. The mouse wheel changes the volume. On a photo, click a side for the previous or next one and double-click the middle for fullscreen. A click on a playing video no longer changes to another one: use the ‹ › buttons, Page Up / Page Down or the mouse side buttons.
 - **Fullscreen video uses the whole screen.** The controls lie over the picture, appear when the mouse moves and hide when it rests.
-- **The same mouse controls in the web app**, when used with a mouse: double click to skip, middle click to pause, double middle click for fullscreen, the wheel for volume, and ‹ › in the bottom bar for the previous or next video. Touch gestures on the phone are unchanged.
+- **The web app has the same controls** when used with a mouse. Touch gestures on the phone are unchanged.
 
 ## 1.8.0
 

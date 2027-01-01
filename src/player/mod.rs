@@ -59,11 +59,20 @@ pub enum PlayerEvent {
     /// A mouse button on the video (Windows: mpv's window gets the clicks), and whether it was the
     /// second of a double click.
     Mouse(MouseButton, bool),
+    /// A key pressed in mpv's window (Windows), which does something else on a poster.
+    Key(VideoKey),
     /// A notch of the wheel on the video (Windows): 1 up, -1 down.
     Wheel(i8),
     FileLoaded,
     EndFileError,
     Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VideoKey {
+    Space,
+    Left,
+    Right,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -188,6 +197,9 @@ impl Player {
             ("MBTN_MID_DBL", "script-message dp-double-middle"),
             ("WHEEL_UP", "script-message dp-wheel-up"),
             ("WHEEL_DOWN", "script-message dp-wheel-down"),
+            ("SPACE", "script-message dp-space"),
+            ("LEFT", "script-message dp-left"),
+            ("RIGHT", "script-message dp-right"),
             ("PGDWN", "script-message dp-next"),
             ("PGUP", "script-message dp-prev"),
             ("s", "ignore"),
@@ -225,12 +237,13 @@ impl Player {
         PlayerHandle(self.inner.clone())
     }
 
-    /// Play a video, from `start` seconds if given.
-    pub fn load(&self, item_id: &str, start: Option<u32>) -> Result<()> {
+    /// Open a video, from `start` seconds if given, playing or `paused` on that frame.
+    pub fn load(&self, item_id: &str, start: Option<u32>, paused: bool) -> Result<()> {
         // An option, not a seek afterwards: the first frame shown is the right one.
         let _ = self.inner.command(&["set", "start", &start.map_or("none".into(), |s| s.to_string())]);
         self.inner.command(&["loadfile", &format!("vault://{item_id}"), "replace"])?;
-        let _ = self.inner.command(&["set", "pause", "no"]);
+        let _ = self.inner.command(&["set", "pause", if paused { "yes" } else { "no" }]);
+        self.clear_text();
         Ok(())
     }
 
@@ -279,7 +292,64 @@ impl Player {
         let _ = self.inner.command(&["set", "mute", "no"]);
     }
 
-    /// A short note over the picture, as VLC shows for the volume or a jump.
+    /// "-10 s" or "+10 s" on the side that was double clicked, a little in from the edge. Drawn by mpv, so
+    /// it is over the video on Windows too.
+    pub fn show_jump(&self, secs: f64) {
+        // ASS: an4 is middle left, an6 middle right; \h is a space that isn't trimmed.
+        let gap = "\\h".repeat(6);
+        let (side, before, after) = if secs < 0.0 { (4, gap.as_str(), "") } else { (6, "", gap.as_str()) };
+        let text = format!("${{osd-ass-cc/0}}{{\\an{side}\\fs48\\b1\\bord3}}{before}{secs:+} s{after}");
+        let _ = self.inner.command(&["expand-properties", "show-text", &text, "800"]);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        let _ = self.inner.command(&["set", "pause", if paused { "yes" } else { "no" }]);
+    }
+
+    /// The play sign in the middle of a video that isn't started, until `clear_text`. Drawn by mpv, so it
+    /// is over the video on Windows too.
+    pub fn show_play_sign(&self) {
+        // A ring (its inner circle runs the other way, which leaves a hole) and a triangle.
+        let ring = "m 60 0 b 93 0 120 27 120 60 b 120 93 93 120 60 120 b 27 120 0 93 0 60 b 0 27 27 0 60 0 \
+                    m 60 8 b 31 8 8 31 8 60 b 8 89 31 112 60 112 b 89 112 112 89 112 60 b 112 31 89 8 60 8";
+        let text = format!("${{osd-ass-cc/0}}{{\\an5\\bord3\\shad0\\fscx55\\fscy55\\p1}}{ring} m 46 34 l 90 60 46 86");
+        let _ = self.inner.command(&["expand-properties", "show-text", &text, "1000000000"]);
+    }
+
+    pub fn clear_text(&self) {
+        let _ = self.inner.command(&["show-text", "", "0"]);
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.inner.get_string("speed").and_then(|v| v.parse().ok()).unwrap_or(1.0)
+    }
+
+    pub fn set_speed(&self, speed: f64) {
+        let _ = self.inner.command(&["set", "speed", &format!("{speed}")]);
+    }
+
+    pub fn repeats(&self) -> bool {
+        self.inner.get_string("loop-file").is_some_and(|v| v != "no")
+    }
+
+    pub fn set_repeat(&self, on: bool) {
+        let _ = self.inner.command(&["set", "loop-file", if on { "inf" } else { "no" }]);
+    }
+
+    /// Where the pointer is in the app window (physical pixels), while it is over the video window.
+    #[cfg(windows)]
+    pub fn pointer(&self) -> [i32; 2] {
+        let [x, y] = win::client_pos(self.child);
+        [self.last_rect[0] + x, self.last_rect[1] + y]
+    }
+
+    /// Where across the video window the pointer is: 0 at its left edge, 1 at its right.
+    #[cfg(windows)]
+    pub fn pointer_share(&self) -> f64 {
+        win::client_pos(self.child)[0] as f64 / self.last_rect[2].max(1) as f64
+    }
+
+    /// A short note over the picture, as VLC shows for the volume.
     pub fn show_text(&self, text: &str) {
         let _ = self.inner.command(&["show-text", text, "1000"]);
     }
@@ -445,6 +515,9 @@ fn event_loop(inner: Arc<Inner>, tx: mpsc::Sender<PlayerEvent>, shared: Arc<Shar
                         "dp-next" => Some(PlayerEvent::Next),
                         "dp-prev" => Some(PlayerEvent::Prev),
                         "dp-fullscreen" => Some(PlayerEvent::Fullscreen),
+                        "dp-space" => Some(PlayerEvent::Key(VideoKey::Space)),
+                        "dp-left" => Some(PlayerEvent::Key(VideoKey::Left)),
+                        "dp-right" => Some(PlayerEvent::Key(VideoKey::Right)),
                         "dp-wheel-up" => Some(PlayerEvent::Wheel(1)),
                         "dp-wheel-down" => Some(PlayerEvent::Wheel(-1)),
                         "dp-click-left" => Some(PlayerEvent::Mouse(MouseButton::Left, false)),
