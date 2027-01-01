@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { api, getSpace, hlsUrl, mediaUrl, subUrl, type Item, type Sub } from './api';
 import { choose, convertible, needConvert, noConvert, setPref, useQuality, type Pref } from './quality';
-import { IconBack10, IconCheck, IconFullscreen, IconFwd10, IconMute, IconPause, IconPlay, IconVolume, Spinner } from './icons';
+import { IconBack10, IconCheck, IconChevron, IconFullscreen, IconFwd10, IconMute, IconPause, IconPlay, IconVolume, Spinner } from './icons';
 import { openModal, Sheet, toast } from './modal';
 import * as offline from './offline';
 
@@ -14,6 +14,17 @@ const SAVE_EVERY = 15_000;
 const KEEP_AFTER = 10_000;
 /** Subtitles were turned off: keep them off for the next video too. */
 let subsOff = false;
+/** The volume set with the wheel, kept for the next video. */
+let volume = 1;
+
+/** Turns the volume up or down (0 to 1) and gives the new one. */
+export const nudgeVolume = (v: HTMLVideoElement, d: number) => {
+  volume = Math.min(1, Math.max(0, v.volume + d));
+  v.volume = volume; v.muted = false;
+  return volume;
+};
+/** The mouse is on a control, or a menu is open: the controls stay. */
+export const controlsHeld = () => !!document.querySelector('.backdrop, .viewer .vbar:hover, .viewer .vtime:hover, .viewer .navbtn:hover');
 
 export const formatTime = (s: number) => {
   if (!Number.isFinite(s) || s < 0) s = 0;
@@ -123,6 +134,7 @@ export function VideoSlide({ item, albumId, localSrc, subs, sub, onVideo, onErro
       <video key={attempt + ':' + (q ?? 0)} ref={attach} className="media" playsInline autoPlay src={q === null ? localSrc ?? mediaUrl(item.id) : undefined}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
+          v.volume = volume;
           const at = (item.resume !== undefined && !played.current ? item.resume : positions.get(item.id)) ?? 0;
           if (at > 1 && at < v.duration - 3) v.currentTime = at;
           if (!v.videoWidth) toast("This browser can't show this video's picture. Open it on the laptop.");
@@ -252,8 +264,9 @@ const EVENTS = ['timeupdate', 'durationchange', 'play', 'pause', 'ended', 'seeki
 const SPEEDS = [1, 1.25, 1.5, 2, 0.5];
 const HIDE_AFTER = 3000;
 
-export function VideoControls({ item, v, subs, visible, setVisible, onFullscreen }: {
+export function VideoControls({ item, v, subs, visible, setVisible, onFullscreen, onPrev, onNext }: {
   item: Item; v: HTMLVideoElement; subs: SubState; visible: boolean; setVisible: (b: boolean) => void; onFullscreen: () => void;
+  onPrev?: () => void; onNext?: () => void;
 }) {
   const [, tick] = useReducer((n: number) => n + 1, 0);
   const [poke, touch] = useReducer((n: number) => n + 1, 0);
@@ -264,7 +277,8 @@ export function VideoControls({ item, v, subs, visible, setVisible, onFullscreen
 
   useEffect(() => {
     EVENTS.forEach((e) => v.addEventListener(e, tick));
-    const show = () => setVisible(true);
+    // A middle click pause in fullscreen leaves the picture clear.
+    const show = () => { if (!(document.fullscreenElement && matchMedia('(pointer: fine)').matches)) setVisible(true); };
     v.addEventListener('pause', show);
     tick();
     return () => { EVENTS.forEach((e) => v.removeEventListener(e, tick)); v.removeEventListener('pause', show); };
@@ -280,7 +294,7 @@ export function VideoControls({ item, v, subs, visible, setVisible, onFullscreen
   const buffering = playing && v.readyState < 3;
   useEffect(() => {
     if (!visible || !playing || buffering || scrub !== null) return;
-    const t = window.setTimeout(() => setVisible(false), HIDE_AFTER);
+    const t = window.setTimeout(() => { if (!controlsHeld()) setVisible(false); }, HIDE_AFTER);
     return () => window.clearTimeout(t);
   }, [visible, playing, buffering, scrub, poke]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -305,6 +319,9 @@ export function VideoControls({ item, v, subs, visible, setVisible, onFullscreen
       </div>
       <div className="vtime" onClickCapture={touch}>
         <div className="vtime-row">
+          <button className="icon-btn pn" onClick={onPrev} disabled={!onPrev} aria-label="Previous video"><IconChevron dir="l" /></button>
+          <button className="icon-btn pn" onClick={() => togglePlay(v)} aria-label={playing ? 'Pause' : 'Play'}>{playing ? <IconPause /> : <IconPlay />}</button>
+          <button className="icon-btn pn" onClick={onNext} disabled={!onNext} aria-label="Next video"><IconChevron dir="r" /></button>
           <span className="vclock">{formatTime(now)} <span>/ {formatTime(dur)}</span></span>
           {subs.subs.length > 0 && (
             <button className={'icon-btn cc' + (subs.sub !== null ? ' on' : '')} onClick={() => subsMenu(subs)} aria-label="Subtitles">{subLoading ? <Spinner /> : 'CC'}</button>

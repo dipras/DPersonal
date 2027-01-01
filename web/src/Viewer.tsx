@@ -5,7 +5,7 @@ import { IconBack, IconChevron, IconFullscreen, IconMore } from './icons';
 import { itemMenu } from './edit';
 import { closeModal } from './modal';
 import { useLocalThumb, useLocalUrl } from './offline';
-import { LoadFailed, VideoControls, VideoSlide, seekBy, togglePlay, useSubs, type SubState } from './Video';
+import { LoadFailed, VideoControls, VideoSlide, controlsHeld, nudgeVolume, seekBy, togglePlay, useSubs, type SubState } from './Video';
 
 interface Props {
   items: Item[]; start: number; albumId: string; readOnly: boolean; // album id or 'unsorted'
@@ -15,6 +15,8 @@ interface Pt { x: number; y: number }
 type Mode = 'none' | 'swipe' | 'dismiss' | 'pan' | 'pinch';
 
 const GAP = 16, SLIDE_MS = 240, DOUBLE_MS = 280, LONG_MS = 450;
+/** Mouse on a video: the time for a double click, and how long the controls stay after the mouse stops. */
+const DBL_CLICK_MS = 400, IDLE_MS = 2500;
 const doc = document as Document & { webkitFullscreenElement?: Element };
 const orientation = () => screen.orientation as (ScreenOrientation & { lock?: (o: string) => Promise<void> }) | undefined;
 const exitFullscreen = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
@@ -25,6 +27,10 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
   const [bar, setBar] = useState(true);
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const [skip, setSkip] = useState<{ side: 'l' | 'r'; secs: number; n: number } | null>(null);
+  const [full, setFull] = useState(() => !!document.fullscreenElement);
+  const [osd, setOsd] = useState<{ text: string; n: number } | null>(null);
+  const [moved, setMoved] = useState(0);
+  const mouse = useRef({ used: false, x: -1, y: -1, at: 0, button: -1, clicked: 0 });
   const index = Math.min(rawIndex, items.length - 1);
   const item = items[index];
   const isVideo = item.kind === 'video' && item.playable;
@@ -39,7 +45,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
     mode: 'none' as Mode, from: { x: 0, y: 0, t: 0, zx: 0, zy: 0 }, moved: false, multi: false,
     pinch: { d: 1, s: 1, cx: 0, cy: 0 }, lastTap: 0, lastSide: '' as string, chain: 0, busy: false,
   });
-  const timers = useRef<{ tap?: number; long?: number; slide?: number; skip?: number }>({});
+  const timers = useRef<{ tap?: number; long?: number; slide?: number; skip?: number; osd?: number }>({});
   useEffect(() => () => Object.values(timers.current).forEach((t) => window.clearTimeout(t)), []);
 
   const setTrack = (x: number, y: number, anim: boolean) => {
@@ -94,7 +100,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
   /** Only the photo on the screen. The phone's own back leaves fullscreen; then the bar returns. */
   const fullPhoto = () => { setBar(false); if (!doc.fullscreenElement) enterFullscreen(false).catch(() => {}); };
   useEffect(() => {
-    const f = () => { if (!document.fullscreenElement) setBar(true); };
+    const f = () => { setFull(!!document.fullscreenElement); if (!document.fullscreenElement) setBar(true); };
     document.addEventListener('fullscreenchange', f);
     return () => document.removeEventListener('fullscreenchange', f);
   }, []);
@@ -114,6 +120,41 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
     setSkip((s) => ({ side, secs: s?.side === side ? s.secs + 10 : 10, n: (s?.n ?? 0) + 1 }));
     window.clearTimeout(timers.current.skip);
     timers.current.skip = window.setTimeout(() => setSkip(null), 700);
+  };
+
+  // ---- mouse on a video, as on the laptop (and VLC): double right / left click skips 10 s, middle click pauses,
+  // a double middle click is fullscreen, the wheel is the volume. The controls come when the mouse moves.
+  const mouseClick = (button: number) => {
+    if (!video) return;
+    const m = mouse.current, now = Date.now();
+    const again = button === m.button && now - m.clicked < DBL_CLICK_MS;
+    m.button = button; m.clicked = now;
+    if (button === 1) {
+      togglePlay(video); // twice for a double click, which leaves it as it was
+      if (again) { m.clicked = 0; toggleFullscreen(); }
+    } else if (again && (button === 0 || button === 2)) skipBy(button === 0 ? 'l' : 'r');
+  };
+  const hover = (e: React.PointerEvent) => {
+    const m = mouse.current;
+    if (e.pointerType !== 'mouse' || !isVideo || (e.clientX === m.x && e.clientY === m.y)) return;
+    m.used = true; m.x = e.clientX; m.y = e.clientY;
+    setBar(true);
+    if (Date.now() - m.at > 200) { m.at = Date.now(); setMoved((n) => n + 1); }
+  };
+  // Resting mouse: the controls go. In a window they stay while paused.
+  useEffect(() => {
+    if (!bar || !video || !isVideo || !mouse.current.used) return;
+    const t = window.setTimeout(() => { if ((full || !video.paused) && !controlsHeld()) setBar(false); }, IDLE_MS);
+    return () => window.clearTimeout(t);
+  }, [bar, moved, full, video, isVideo]);
+  const wheel = (e: React.WheelEvent) => {
+    if (!isVideo || !video || e.ctrlKey || !e.deltaY) return;
+    // One notch is about 100 px, or 3 lines; a touchpad sends smaller steps.
+    const notches = Math.max(-1, Math.min(1, -e.deltaY / (e.deltaMode ? 3 : 100)));
+    const level = nudgeVolume(video, notches * 0.05);
+    setOsd((o) => ({ text: `Volume ${Math.round(level * 100)}%`, n: (o?.n ?? 0) + 1 }));
+    window.clearTimeout(timers.current.osd);
+    timers.current.osd = window.setTimeout(() => setOsd(null), 1000);
   };
 
   useEffect(() => {
@@ -151,6 +192,8 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
   };
 
   const down = (e: React.PointerEvent) => {
+    // On the press, not the release: only that lets a mouse ask for fullscreen.
+    if (e.pointerType === 'mouse' && isVideo && video && e.button !== 0) { mouseClick(e.button); return; }
     if (e.button !== 0 || g.current.busy) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     ptrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -223,7 +266,9 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
       if (far) go(dx < 0 ? 1 : -1); else setTrack(0, 0, true);
     } else if (mode === 'dismiss') {
       if (dy > 120 || (dy > 40 && dy / dt > 0.6)) onClose(); else setTrack(0, 0, true);
-    } else if (!gg.moved && dt < 400) tap({ x: e.clientX, y: e.clientY });
+    } else if (!gg.moved && dt < 400) {
+      if (e.pointerType === 'mouse' && isVideo && video) mouseClick(0); else tap({ x: e.clientX, y: e.clientY });
+    }
   };
 
   const cancel = (e: React.PointerEvent) => {
@@ -274,8 +319,9 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
   const shown = [index - 1, index, index + 1].filter((i) => items[i]);
 
   return (
-    <div className={'viewer' + (skip ? ' skipping' : '') + (bar ? ' bar' : '')} ref={root}>
-      <div className="stage" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onContextMenu={(e) => e.preventDefault()}>
+    <div className={'viewer' + (skip ? ' skipping' : '') + (bar ? ' bar' : '') + (full && !bar && isVideo ? ' nocursor' : '')} ref={root} onPointerMove={hover}>
+      <div className="stage" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onContextMenu={(e) => e.preventDefault()}
+        onWheel={wheel} onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); /* no autoscroll */ }}>
         <div className="track" ref={track}>
           {shown.map((i) => (
             <div key={items[i].id} className="slide" style={{ transform: `translateX(calc(${i - index} * (100% + ${GAP}px)))` }} aria-hidden={i !== index}>
@@ -288,6 +334,8 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
       </div>
 
       {skip && <div key={skip.n} className={'skip ' + skip.side}>{skip.side === 'l' ? '−' : '+'}{skip.secs} s</div>}
+
+      {osd && <div key={osd.n} className="osd">{osd.text}</div>}
 
       <div className={'vbar fade' + (bar ? '' : ' hidden')}>
         <button className="icon-btn" onClick={onClose} aria-label="Back"><IconBack /></button>
@@ -303,7 +351,8 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
 
       {isVideo && video && (
         <div className={'vfoot fade' + (bar ? '' : ' hidden')}>
-          <VideoControls key={item.id} item={item} v={video} subs={subs} visible={bar} setVisible={setBar} onFullscreen={toggleFullscreen} />
+          <VideoControls key={item.id} item={item} v={video} subs={subs} visible={bar} setVisible={setBar} onFullscreen={toggleFullscreen}
+            onPrev={index > 0 ? () => go(-1) : undefined} onNext={index < items.length - 1 ? () => go(1) : undefined} />
         </div>
       )}
     </div>

@@ -5,6 +5,7 @@
 ### Changed
 - **Video mouse controls on the laptop work more like VLC.** Double right-click jumps 10 seconds ahead and double left-click 10 seconds back. Middle-click pauses, and a double middle-click enters or leaves fullscreen. A single left or right click on a video no longer changes to another video: use the ‹ › buttons, Page Up / Page Down or the mouse side buttons. Photos are clicked through as before. The mouse wheel on a video changes the volume, and the volume or the jump is shown over the picture for a moment.
 - **Fullscreen video uses the whole screen.** The controls lie over the picture, appear when the mouse moves and hide when it rests.
+- **The same mouse controls in the web app**, when used with a mouse: double click to skip, middle click to pause, double middle click for fullscreen, the wheel for volume, and ‹ › in the bottom bar for the previous or next video. Touch gestures on the phone are unchanged.
 
 ## 1.8.0
 

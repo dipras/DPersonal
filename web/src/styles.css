@@ -135,6 +135,13 @@ h1 { font-size: 20px; margin: 0; }
 .vcenter .spinner { width: 36px; height: 36px; }
 .vtime { padding: 0 16px 4px; }
 .vtime-row { display: flex; align-items: center; }
+.vtime-row .pn { display: none; }
+.vtime-row .pn:disabled { opacity: .35; }
+/* With a mouse, play/pause is in the bottom row and the picture stays free to click. */
+@media (hover: hover) and (pointer: fine) { .vtime-row .pn { display: flex; } .vcenter .vbtn:not(:has(.spinner)) { display: none; } }
+.vtime-row .pn svg { width: 22px; height: 22px; }
+.viewer.nocursor, .viewer.nocursor * { cursor: none; }
+.osd { position: absolute; top: calc(64px + var(--sat, 0px)); left: calc(16px + var(--sal)); z-index: 3; font-size: 20px; font-weight: 700; text-shadow: 0 0 4px #000, 0 0 4px #000; pointer-events: none; }
 .vclock { flex: 1; font-size: 14px; font-variant-numeric: tabular-nums; }
 .vclock span { color: #c5cad5; }
 .speed, .cc, .q { font-size: 14px; font-weight: 600; }
