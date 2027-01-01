@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- **Tray icon on Linux.** As on Windows: whether phone access is on, Open DPersonal, Copy phone address, turning phone access on and off, and Quit. KDE shows it as it is; GNOME needs the AppIndicator extension.
+
 ### Changed
 - **Video mouse controls on the laptop work more like VLC.** Double right-click jumps 10 seconds ahead and double left-click 10 seconds back. Middle-click pauses, and a double middle-click enters or leaves fullscreen. A single left or right click on a video no longer changes to another video: use the ‹ › buttons, Page Up / Page Down or the mouse side buttons. Photos are clicked through as before. The mouse wheel on a video changes the volume, and the volume or the jump is shown over the picture for a moment.
 - **Fullscreen video uses the whole screen.** The controls lie over the picture, appear when the mouse moves and hide when it rests.

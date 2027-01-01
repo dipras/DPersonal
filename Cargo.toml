@@ -42,6 +42,11 @@ flate2 = "1"
 futures-util = { version = "0.3.34", default-features = false }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "json"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Tray icon over D-Bus (StatusNotifierItem), without GTK; clipboard that works with no window open
+ksni = { version = "0.4", features = ["blocking"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.21", default-features = false }
 windows-sys = { version = "0.59", features = [
