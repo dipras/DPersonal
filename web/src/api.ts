@@ -22,7 +22,14 @@ export interface Item {
 export interface Sub { id: string; label: string; lang: string; file: boolean; url?: string }
 /** `silent`: the audio format, when browsers can't play it. */
 export interface Subs { subs: Sub[]; silent: string | null }
-export interface Status { authed: boolean; private: boolean; library: boolean }
+export interface Status { authed: boolean; private: boolean; library: boolean; skip?: number }
+
+/** How far a skip jumps, in seconds: the laptop's setting, remembered for when it can't be reached. */
+export let skipSecs = Number(localStorage.getItem('skip')) || 10;
+const noteSkip = (s: Status) => {
+  if (s.skip) { skipSecs = s.skip; localStorage.setItem('skip', String(s.skip)); }
+  return s;
+};
 export type Space = 'library' | 'private';
 
 export class ApiError extends Error {
@@ -95,7 +102,7 @@ const after = (ms: number) => { const c = new AbortController(); setTimeout(() =
 
 export const api = {
   /** `timeout`: give up after this many ms (the start screen: no PC means the offline copies). */
-  status: (timeout?: number) => request<Status>('/api/status', timeout ? { signal: after(timeout) } : undefined),
+  status: (timeout?: number) => request<Status>('/api/status', timeout ? { signal: after(timeout) } : undefined).then(noteSkip),
   /** Someone is watching: hold off the laptop's auto-lock. */
   keepAlive: () => request<Status>('/api/status?active=1'),
   login: (password: string) => post<{ ok: true }>('/api/login', { password }),

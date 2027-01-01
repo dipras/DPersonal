@@ -45,6 +45,8 @@ pub struct Config {
     pub check_updates: bool,
     /// A version the user chose to skip (no reminder for it).
     pub skip_update: String,
+    /// How far a double click or tap on the side of a video jumps.
+    pub skip_seconds: u32,
 }
 
 /// Who can reach the server.
@@ -145,6 +147,7 @@ impl Default for Config {
             transcode_cap_mb: 5 * 1024,
             check_updates: true,
             skip_update: String::new(),
+            skip_seconds: 10,
         }
     }
 }

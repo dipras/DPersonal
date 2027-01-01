@@ -433,7 +433,7 @@ async fn api_public_private() {
     let (dir, st, app) = setup("web");
     let (s, _, b) = call(&app, "GET", "/api/status", "", None, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), json!({"authed": false, "private": false, "library": true}));
+    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), json!({"authed": false, "private": false, "library": true, "skip": 10}));
     assert_eq!(call(&app, "GET", "/api/library", "", None, None).await.0, StatusCode::UNAUTHORIZED);
 
     // Library password only; the master password is not a login.

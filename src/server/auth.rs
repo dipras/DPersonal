@@ -134,6 +134,7 @@ pub(super) async fn status(State(web): State<Arc<Web>>, headers: HeaderMap, Quer
         "authed": tok.is_some(),
         "private": tok.as_ref().is_some_and(|(_, t)| web.private_of(t).is_some()),
         "library": web.st.public().is_some(),
+        "skip": web.st.config.lock().unwrap().skip_seconds,
     });
     json_response(body)
 }

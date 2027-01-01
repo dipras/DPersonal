@@ -8,7 +8,7 @@
 - **Videos are browsed past like photos.** A video you arrive at while browsing is shown as a still with a play button. Back or Esc from the player returns to that still, and once more to the gallery.
 
 ### Changed
-- **New mouse controls on photos and videos.** On a video, double-click the right side to jump 10 seconds ahead or the left side to jump back, click the middle to pause and double-click it for fullscreen. The mouse wheel changes the volume. On a photo, click a side for the previous or next one and double-click the middle for fullscreen. A click on a playing video no longer changes to another one: use the ‹ › buttons, Page Up / Page Down or the mouse side buttons.
+- **New mouse controls on photos and videos.** On a video, double-click the right side to jump 10 seconds ahead or the left side to jump back, click the middle to pause and double-click it for fullscreen. How far a skip jumps is a setting (*Settings → Video skip*, 10 seconds by default), used by the web app too. The mouse wheel changes the volume. On a photo, click a side for the previous or next one and double-click the middle for fullscreen. A click on a playing video no longer changes to another one: use the ‹ › buttons, Page Up / Page Down or the mouse side buttons.
 - **Fullscreen video uses the whole screen.** The controls lie over the picture, appear when the mouse moves and hide when it rests.
 - **The web app has the same controls** when used with a mouse. Touch gestures on the phone are unchanged.
 

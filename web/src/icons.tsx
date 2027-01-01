@@ -13,9 +13,9 @@ export const IconMore = () => <svg {...p} fill="currentColor" stroke="none"><cir
 export const IconClose = () => <svg {...p}><path d="M18 6L6 18M6 6l12 12" /></svg>;
 export const IconCheck = () => <svg {...p} width={18} height={18} strokeWidth={3}><path d="M5 12l5 5 9-10" /></svg>;
 export const IconPause = () => <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>;
-const ten = <text x="12.2" y="15.6" fontSize="7.5" fontWeight="700" textAnchor="middle" fill="currentColor" stroke="none">10</text>;
-export const IconBack10 = () => <svg {...p}><path d="M5 8a8.5 8.5 0 1 1-1.4 5M5 3.5V8h4.5" />{ten}</svg>;
-export const IconFwd10 = () => <svg {...p}><path d="M19 8a8.5 8.5 0 1 0 1.4 5M19 3.500V8h-4.5" />{ten}</svg>;
+const secsText = (n: number) => <text x="12.2" y="15.6" fontSize="7.5" fontWeight="700" textAnchor="middle" fill="currentColor" stroke="none">{n}</text>;
+export const IconSkipBack = ({ secs }: { secs: number }) => <svg {...p}><path d="M5 8a8.5 8.5 0 1 1-1.4 5M5 3.5V8h4.5" />{secsText(secs)}</svg>;
+export const IconSkipFwd = ({ secs }: { secs: number }) => <svg {...p}><path d="M19 8a8.5 8.5 0 1 0 1.4 5M19 3.500V8h-4.5" />{secsText(secs)}</svg>;
 export const IconVolume = () => <svg {...p}><path d="M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 0 1 0 6M19 6.500a8 8 0 0 1 0 11" /></svg>;
 export const IconMute = () => <svg {...p}><path d="M4 9v6h4l5 4V5L8 9zM17 9.500l5 5M22 9.500l-5 5" /></svg>;
 export const IconFullscreen = () => <svg {...p}><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></svg>;

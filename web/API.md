@@ -24,8 +24,9 @@ Send `Content-Type: application/json` on POSTs.
 ## GET /api/status
 Always allowed.
 ```json
-{ "authed": false, "private": false, "library": true }
+{ "authed": false, "private": false, "library": true, "skip": 10 }
 ```
+- `skip`: seconds a skip in a video jumps (the laptop's setting).
 - `authed`: logged in to the library.
 - `private`: private is unlocked on this device (owner mode).
 - `library`: a library exists on the laptop (false = set it up on the laptop first).

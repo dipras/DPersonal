@@ -115,6 +115,7 @@ impl App {
             edit_master: false,
             auto_lock: c.auto_lock_minutes,
             delete_after: c.delete_after_import,
+            skip: c.skip_seconds,
             cache_days: c.transcode_ttl_days,
             cache_mb: c.transcode_cap_mb,
             cache_stat: None,

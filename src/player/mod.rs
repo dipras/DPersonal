@@ -292,14 +292,20 @@ impl Player {
         let _ = self.inner.command(&["set", "mute", "no"]);
     }
 
-    /// "-10 s" or "+10 s" on the side that was double clicked, a little in from the edge. Drawn by mpv, so
-    /// it is over the video on Windows too.
-    pub fn show_jump(&self, secs: f64) {
-        // ASS: an4 is middle left, an6 middle right; \h is a space that isn't trimmed.
-        let gap = "\\h".repeat(6);
+    /// One frame of "-10 s" or "+10 s" on the side that was double clicked, `t` of the way (0 to 1) through
+    /// its animation: it fades in growing, drifts towards the edge and fades out. Drawn by mpv, so it is over
+    /// the video on Windows too. mpv's own text doesn't animate, so call this every frame.
+    pub fn show_jump(&self, secs: f64, t: f64) {
+        let ease = 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+        let shown = (t / 0.15).min((1.0 - t) / 0.35).clamp(0.0, 1.0);
+        let alpha = (255.0 * (1.0 - shown)).round() as u8;
+        let size = 28.0 + 8.0 * (t / 0.25).min(1.0);
+        // The distance from the edge, as the width of a space that isn't trimmed (\h).
+        let gap = format!("{{\\fscx{:.0}}}{}{{\\fscx100}}", 130.0 - 40.0 * ease, "\\h".repeat(8));
+        // ASS: an4 is middle left, an6 middle right.
         let (side, before, after) = if secs < 0.0 { (4, gap.as_str(), "") } else { (6, "", gap.as_str()) };
-        let text = format!("${{osd-ass-cc/0}}{{\\an{side}\\fs48\\b1\\bord3}}{before}{secs:+} s{after}");
-        let _ = self.inner.command(&["expand-properties", "show-text", &text, "800"]);
+        let text = format!("${{osd-ass-cc/0}}{{\\an{side}\\fs{size:.1}\\b1\\bord2\\shad0\\alpha&H{alpha:02X}&}}{before}{secs:+} s{after}");
+        let _ = self.inner.command(&["expand-properties", "show-text", &text, "200"]);
     }
 
     pub fn set_paused(&self, paused: bool) {

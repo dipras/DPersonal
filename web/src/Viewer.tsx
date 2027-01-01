@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { mediaUrl, thumbUrl, type Item } from './api';
+import { mediaUrl, skipSecs, thumbUrl, type Item } from './api';
 import { formatSize, mediaInfo } from './filters';
 import { IconBack, IconChevron, IconFullscreen, IconMore, IconPlay } from './icons';
 import { itemMenu } from './edit';
@@ -142,8 +142,8 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
 
   const skipBy = (side: 'l' | 'r') => {
     if (!video) return;
-    seekBy(video, side === 'l' ? -10 : 10);
-    setSkip((s) => ({ side, secs: s?.side === side ? s.secs + 10 : 10, n: (s?.n ?? 0) + 1 }));
+    seekBy(video, side === 'l' ? -skipSecs : skipSecs);
+    setSkip((s) => ({ side, secs: s?.side === side ? s.secs + skipSecs : skipSecs, n: (s?.n ?? 0) + 1 }));
     window.clearTimeout(timers.current.skip);
     timers.current.skip = window.setTimeout(() => setSkip(null), 700);
   };
@@ -372,7 +372,7 @@ export default function Viewer({ items, start, albumId, readOnly, onClose, onMed
         </div>
       </div>
 
-      {skip && <div key={skip.n} className={'skip ' + skip.side}>{skip.side === 'l' ? '−' : '+'}{skip.secs} s</div>}
+      {skip && <div key={skip.n} className={'skip ' + skip.side}><span>{skip.side === 'l' ? '−' : '+'}{skip.secs} s</span></div>}
 
       {menu && (
         <ContextMenu at={menu} video={isVideo && !poster ? video : null} onPlay={onPoster ? play : undefined} subs={subs} close={() => setMenu(null)} onFullscreen={toggleFullscreen}

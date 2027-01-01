@@ -79,6 +79,13 @@ impl App {
                         });
                     });
                 }
+                row(ui, "Video skip (double-click)", |ui| {
+                    egui::ComboBox::from_id_salt("skip").selected_text(format!("{} seconds", form.skip)).show_ui(ui, |ui| {
+                        for s in [5, 10, 15, 30, 60] {
+                            save |= ui.selectable_value(&mut form.skip, s, format!("{s} seconds")).changed();
+                        }
+                    });
+                });
                 row(ui, "Delete originals after import", |ui| {
                     save |= switch(ui, &mut form.delete_after, "Delete originals after import").changed();
                 });
@@ -356,6 +363,7 @@ impl App {
                 let mut c = self.shared.config.lock().unwrap();
                 c.auto_lock_minutes = form.auto_lock;
                 c.delete_after_import = form.delete_after;
+                c.skip_seconds = form.skip;
                 c.transcode_ttl_days = form.cache_days;
                 c.transcode_cap_mb = form.cache_mb;
                 c.check_updates = form.check_updates;

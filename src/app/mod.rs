@@ -282,6 +282,7 @@ struct SettingsForm {
     edit_master: bool,
     auto_lock: u32,
     delete_after: bool,
+    skip: u32,
     /// Phone video: days kept, size limit in MB (0 = none), and what is stored now (files, bytes).
     cache_days: u32,
     cache_mb: u64,
@@ -399,6 +400,8 @@ pub struct App {
     viewer: Option<Viewer>,
     fullscreen: bool,
     controls: Controls,
+    /// The "±10 s" being animated over the video: the jump and when it was made.
+    jump: Option<(f64, Instant)>,
     /// Open by a right click on the viewed media.
     menu: Option<context_menu::ContextMenu>,
     player: Option<Player>,
@@ -498,6 +501,7 @@ impl App {
             viewer: None,
             fullscreen: false,
             controls: Controls::default(),
+            jump: None,
             menu: None,
             player: None,
             player_error: None,

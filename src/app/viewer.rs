@@ -5,8 +5,8 @@ use super::*;
 use crate::player::{MouseButton, VideoKey};
 use crate::subs;
 
-/// How far a double click on the video jumps, in seconds.
-const DOUBLE_CLICK_SEEK: f64 = 10.0;
+/// How long its "±10 s" is on screen, in seconds.
+const JUMP_ANIMATION: f32 = 0.7;
 /// The share of the video's width, from either edge, where a double click jumps; between them is the middle.
 const SIDE_AREA: f64 = 0.38;
 /// Where in a video not watched yet its poster is taken, in seconds: the very start is often black.
@@ -196,6 +196,7 @@ impl App {
             p.set_rect(None);
         }
         self.menu = None;
+        self.jump = None;
         self.seek_drag = None;
         self.video.pos = 0.0;
         self.video.duration = 0.0;
@@ -274,6 +275,7 @@ impl App {
         if !self.in_player() {
             return self.close_viewer(ctx);
         }
+        self.jump = None;
         self.save_position();
         self.shared.bump_index();
         if let (Some(v), Some(p)) = (&mut self.viewer, &self.player) {
@@ -391,9 +393,10 @@ impl App {
         let Some(p) = &self.player else { return };
         match (button, side, double) {
             (MouseButton::Left, Some(d), true) => {
-                let secs = DOUBLE_CLICK_SEEK * d as f64;
+                let secs = f64::from(self.shared.config.lock().unwrap().skip_seconds) * d as f64;
                 p.seek_by(secs);
-                p.show_jump(secs);
+                self.jump = Some((secs, Instant::now()));
+                ctx.request_repaint();
             }
             (MouseButton::Left, None, false) | (MouseButton::Middle, _, false) => p.toggle_pause(),
             (MouseButton::Left, None, true) => self.toggle_fullscreen(ctx),
@@ -409,6 +412,7 @@ impl App {
         let Some(p) = &self.player else { return };
         self.video.volume = (self.video.volume + notches * WHEEL_VOLUME).clamp(0.0, 130.0);
         p.set_volume(self.video.volume);
+        self.jump = None; // the volume takes its place
         p.show_text(&format!("Volume {:.0}%", self.video.volume));
     }
 
@@ -696,6 +700,16 @@ impl App {
         });
         for click in mouse {
             self.video_mouse(ctx, click);
+        }
+        if let (Some((secs, at)), Some(p)) = (self.jump, &self.player) {
+            let t = at.elapsed().as_secs_f32() / JUMP_ANIMATION;
+            if t < 1.0 {
+                p.show_jump(secs, t as f64);
+                ctx.request_repaint_after(Duration::from_millis(16));
+            } else {
+                p.clear_text();
+                self.jump = None;
+            }
         }
         let (picked, menu_rect) = self.ui_context_menu(ctx);
         action = picked.or(action);

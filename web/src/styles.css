@@ -163,9 +163,15 @@ h1 { font-size: 20px; margin: 0; }
 .scrub::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--p), rgba(255,255,255,.35) var(--p)); }
 .scrub::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%; background: #fff; border: 0; }
 .scrub::-moz-range-thumb { width: 18px; height: 18px; border-radius: 50%; background: #fff; border: 0; }
-.skip { position: absolute; top: 0; bottom: 0; width: 38%; z-index: 1; display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: 700; text-shadow: 0 0 6px #000; background: rgba(255,255,255,.12); pointer-events: none; animation: skip .7s ease-out forwards; }
+.skip { position: absolute; top: 0; bottom: 0; width: 38%; z-index: 1; display: flex; align-items: center; justify-content: center; font-size: 20px; font-weight: 700; text-shadow: 0 0 6px #000; background: rgba(255,255,255,.12); pointer-events: none; animation: skip .7s ease-out forwards; }
 .skip.l { left: 0; border-radius: 0 50% 50% 0; }
 .skip.r { right: 0; border-radius: 50% 0 0 50%; }
+/* The number pops in and drifts towards the edge. */
+.skip span { animation: skip-text .7s cubic-bezier(.2,.7,.3,1) forwards; }
+.skip.l span { --from: 14px; --to: -6px; }
+.skip.r span { --from: -14px; --to: 6px; }
+@keyframes skip-text { from { opacity: 0; transform: translateX(var(--from)) scale(.75); } 20% { opacity: 1; } 70% { opacity: 1; } to { opacity: 0; transform: translateX(var(--to)) scale(1); } }
+@media (prefers-reduced-motion: reduce) { .skip span { animation: none; } }
 .skipping .vcenter { opacity: 0; }
 @keyframes skip { 60% { opacity: 1; } to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .fade, .track { transition: none !important; } }

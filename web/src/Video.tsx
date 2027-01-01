@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { api, getSpace, hlsUrl, mediaUrl, subUrl, type Item, type Sub } from './api';
+import { api, getSpace, hlsUrl, mediaUrl, skipSecs, subUrl, type Item, type Sub } from './api';
 import { choose, convertible, needConvert, noConvert, setPref, useQuality, type Pref } from './quality';
-import { IconBack10, IconCheck, IconChevron, IconFullscreen, IconFwd10, IconMute, IconPause, IconPlay, IconVolume, Spinner } from './icons';
+import { IconCheck, IconChevron, IconFullscreen, IconMute, IconPause, IconPlay, IconSkipBack, IconSkipFwd, IconVolume, Spinner } from './icons';
 import { openModal, Sheet, toast } from './modal';
 import * as offline from './offline';
 
@@ -317,11 +317,11 @@ export function VideoControls({ item, v, subs, visible, setVisible, onFullscreen
     <>
       {buffering && !visible && <div className="vcenter"><Spinner /></div>}
       <div className={'vcenter fade' + (visible ? '' : ' hidden')} onClickCapture={touch}>
-        <button className="vbtn" onClick={() => seekBy(v, -10)} aria-label="Back 10 seconds"><IconBack10 /></button>
+        <button className="vbtn" onClick={() => seekBy(v, -skipSecs)} aria-label={`Back ${skipSecs} seconds`}><IconSkipBack secs={skipSecs} /></button>
         <button className="vbtn main" onClick={() => togglePlay(v)} aria-label={playing ? 'Pause' : 'Play'}>
           {buffering ? <Spinner /> : playing ? <IconPause /> : <IconPlay />}
         </button>
-        <button className="vbtn" onClick={() => seekBy(v, 10)} aria-label="Forward 10 seconds"><IconFwd10 /></button>
+        <button className="vbtn" onClick={() => seekBy(v, skipSecs)} aria-label={`Forward ${skipSecs} seconds`}><IconSkipFwd secs={skipSecs} /></button>
       </div>
       <div className="vtime" onClickCapture={touch}>
         <div className="vtime-row">

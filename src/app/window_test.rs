@@ -249,7 +249,7 @@ const SCENES: &[Scene] = &[
         a.open_settings();
     }),
     // Switched on without a network password: the form opens by itself.
-    ("settings-turn-on", |_, ctx| click(ctx, pos2(694.0, 373.0))),
+    ("settings-turn-on", |_, ctx| click(ctx, pos2(678.0, 292.0))),
     ("settings-network", |a, _| {
         {
             let mut c = a.shared.config.lock().unwrap();
